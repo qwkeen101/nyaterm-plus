@@ -30,6 +30,7 @@ use std::collections::VecDeque;
 mod auto_sync;
 mod bootstrap;
 mod configuration_replacement;
+pub(crate) mod idle_lock;
 pub(crate) mod mcp_http;
 pub(crate) mod native_menu;
 mod restart;
@@ -112,6 +113,7 @@ pub struct DesktopController {
     settings_owners: Vec<WorkspaceId>,
     tray: Option<SystemTray>,
     screen_locked: bool,
+    idle_lock: idle_lock::IdleLockCoordinator,
     most_recent_workspace_id: Option<WorkspaceId>,
     recent_activations: RecentActivationCache,
     recent_connections: nyaterm_core::activation::RecentConnectionRequests,
@@ -166,6 +168,7 @@ impl DesktopController {
             http_mcp: Default::default(),
             tray: None,
             screen_locked: false,
+            idle_lock: idle_lock::IdleLockCoordinator::new(cx),
             recent_activations: RecentActivationCache::default(),
             recent_connections: Default::default(),
             closing_workspaces: HashSet::new(),

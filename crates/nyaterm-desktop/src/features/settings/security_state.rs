@@ -6,12 +6,11 @@
 //! same paths as before.
 
 use std::collections::{HashMap, HashSet};
-use std::time::{Duration, Instant};
 
-use gpui::{AnyWindowHandle, FocusHandle};
+use gpui::{AnyWindowHandle, Entity, FocusHandle};
 use nyaterm_core::{OtpEntry, SavedCredential, SavedPassword, SecretString, SshKey};
 use nyaterm_store::KnownHostEntry;
-use nyaterm_ui::NyaDialogHandle;
+use nyaterm_ui::{NyaDialogHandle, NyaInputState};
 
 use crate::models::{
     SecurityAuthTab, SecurityCredentialEditorState, SecurityDropTarget, SecurityKeyEditorState,
@@ -32,6 +31,17 @@ pub(in crate::features) struct SecurityFeatureState {
     known_hosts_generation: u64,
     known_hosts_loading: bool,
     known_hosts_pending: Option<(u64, Option<String>)>,
+    public_key_prompt: Option<PublicKeyCopyPrompt>,
+}
+
+pub(in crate::features) struct PublicKeyCopyPrompt {
+    pub request_id: u64,
+    pub key_id: String,
+    pub revision: u64,
+    pub input: Entity<NyaInputState>,
+    pub error: Option<String>,
+    pub busy: bool,
+    pub dialog: Option<NyaDialogHandle>,
 }
 
 #[derive(Default)]
@@ -161,7 +171,6 @@ struct SecurityScreenLockState {
     unlock_request_id: u64,
     unlock_busy: bool,
     focus: FocusHandle,
-    last_user_activity_at: Instant,
 }
 
 impl SecurityFeatureState {
@@ -172,6 +181,7 @@ impl SecurityFeatureState {
         focus: SecurityFeatureFocus,
     ) -> Self {
         Self {
+            public_key_prompt: None,
             catalog,
             catalog_refresh: SecurityCatalogRefresh::default(),
             auth_tab: SecurityAuthTab::Keys,
@@ -227,7 +237,6 @@ impl SecurityFeatureState {
                 unlock_request_id: 0,
                 unlock_busy: false,
                 focus: focus.screen_lock,
-                last_user_activity_at: Instant::now(),
             },
             known_hosts: Vec::new(),
             known_hosts_generation: 0,
@@ -308,6 +317,7 @@ impl SecurityFeatureState {
     }
 
     pub(in crate::features) fn replace_catalog_state(&mut self, catalog: SecurityCatalogState) {
+        self.invalidate_public_key_copy();
         self.catalog = catalog;
         // A save or shared-state update supersedes snapshots still being loaded.
         self.catalog_refresh.generation = self.catalog_refresh.generation.wrapping_add(1);
@@ -354,6 +364,7 @@ impl SecurityFeatureState {
     }
 
     pub(in crate::features) fn set_auth_tab(&mut self, tab: SecurityAuthTab) {
+        self.invalidate_public_key_copy();
         self.auth_tab = tab;
         self.revealed.passwords.clear();
         self.revealed.credentials.clear();
@@ -547,10 +558,6 @@ impl SecurityFeatureState {
         &self.screen_lock.focus
     }
 
-    pub(in crate::features) fn screen_lock_idle_for(&self) -> Duration {
-        self.screen_lock.last_user_activity_at.elapsed()
-    }
-
     pub(in crate::features) fn activate_screen_lock(&mut self, status: String) {
         self.lock_secrets();
         self.screen_lock.locked = true;
@@ -581,17 +588,6 @@ impl SecurityFeatureState {
         self.screen_lock.unlock_busy = false;
         self.screen_lock.password_draft.expose_secret_mut().clear();
         self.screen_lock.status.clear();
-        self.screen_lock.last_user_activity_at = Instant::now();
-    }
-
-    pub(in crate::features) fn record_screen_lock_user_activity(&mut self) {
-        if !self.screen_lock.locked {
-            self.reset_screen_lock_idle_timer();
-        }
-    }
-
-    pub(in crate::features) fn reset_screen_lock_idle_timer(&mut self) {
-        self.screen_lock.last_user_activity_at = Instant::now();
     }
 
     pub(in crate::features) fn set_screen_lock_password_draft(
@@ -760,6 +756,7 @@ impl SecurityFeatureState {
             return None;
         }
         self.editors.request_id = self.editors.request_id.wrapping_add(1).max(1);
+        self.invalidate_public_key_copy();
         self.editors.busy = true;
         Some(self.editors.request_id)
     }
@@ -851,6 +848,62 @@ impl SecurityFeatureState {
         self.begin_panel_request(SecurityPanelRequestKind::PublicKey, item_id)
     }
 
+    pub(in crate::features) fn public_key_request_matches(
+        &self,
+        request_id: u64,
+        item_id: &str,
+    ) -> bool {
+        self.secrets_unlocked()
+            && self.panel.pending_request.as_ref().is_some_and(|request| {
+                request.id == request_id
+                    && request.kind == SecurityPanelRequestKind::PublicKey
+                    && request.item_id == item_id
+            })
+    }
+
+    pub(in crate::features) fn invalidate_public_key_copy(&mut self) {
+        if self
+            .panel
+            .pending_request
+            .as_ref()
+            .is_some_and(|request| request.kind == SecurityPanelRequestKind::PublicKey)
+        {
+            self.panel.pending_request = None;
+        }
+        self.public_key_prompt = None;
+    }
+
+    pub(in crate::features) fn public_key_prompt(&self) -> Option<&PublicKeyCopyPrompt> {
+        self.public_key_prompt
+            .as_ref()
+            .filter(|prompt| self.public_key_request_matches(prompt.request_id, &prompt.key_id))
+    }
+
+    pub(in crate::features) fn public_key_prompt_mut(
+        &mut self,
+    ) -> Option<&mut PublicKeyCopyPrompt> {
+        self.public_key_prompt.as_mut()
+    }
+
+    pub(in crate::features) fn show_public_key_prompt(
+        &mut self,
+        request_id: u64,
+        key_id: String,
+        revision: u64,
+        input: Entity<NyaInputState>,
+        error: Option<String>,
+    ) {
+        self.public_key_prompt = Some(PublicKeyCopyPrompt {
+            request_id,
+            key_id,
+            revision,
+            input,
+            error,
+            busy: false,
+            dialog: None,
+        });
+    }
+
     pub(in crate::features) fn finish_public_key_request(
         &mut self,
         request_id: u64,
@@ -900,6 +953,7 @@ impl SecurityFeatureState {
     }
 
     fn begin_panel_request(&mut self, kind: SecurityPanelRequestKind, item_id: String) -> u64 {
+        self.public_key_prompt = None;
         self.panel.request_id = self.panel.request_id.wrapping_add(1).max(1);
         self.panel.pending_request = Some(SecurityPanelRequest {
             id: self.panel.request_id,
@@ -1051,6 +1105,7 @@ impl SecurityFeatureState {
         editor: SecurityKeyEditorState,
         status: String,
     ) {
+        self.invalidate_public_key_copy();
         self.clear_editors();
         self.editors.key = Some(editor);
         self.status = status;
@@ -1210,6 +1265,7 @@ impl SecurityFeatureState {
     }
 
     fn clear_editors(&mut self) {
+        self.public_key_prompt = None;
         self.editors.request_id = self.editors.request_id.wrapping_add(1).max(1);
         self.editors.key = None;
         self.editors.otp = None;
@@ -1276,6 +1332,7 @@ impl SecurityFeatureState {
     /// Drops every revealed secret and every editor holding one.
     ///
     pub(in crate::features) fn lock_secrets(&mut self) {
+        self.public_key_prompt = None;
         self.unlock.secrets_unlocked = false;
         self.revealed.passwords.clear();
         self.revealed.credentials.clear();
@@ -1322,7 +1379,6 @@ fn reordered_ids(
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
 
     use gpui::TestAppContext;
     use nyaterm_core::{OtpEntry, SavedCredential, SavedPassword, SshKey};
@@ -2003,16 +2059,13 @@ mod tests {
     }
 
     #[test]
-    fn screen_lock_lifecycle_clears_password_and_resets_activity() {
+    fn screen_lock_lifecycle_clears_password_and_restores_focus() {
         let mut security = security_state();
         let cx = TestAppContext::single();
         let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
         let previous_focus = cx.update(|cx| cx.focus_handle());
         security.remember_screen_lock_focus(Some(previous_focus.clone()));
         security.set_screen_lock_password_draft("secret".to_string(), "ready".to_string());
-        security.screen_lock.last_user_activity_at =
-            std::time::Instant::now() - Duration::from_secs(60);
-        let stale_activity = security.screen_lock.last_user_activity_at;
 
         security.activate_screen_lock("locked".to_string());
         security.remember_screen_lock_focus(None);
@@ -2026,17 +2079,5 @@ mod tests {
         assert!(!security.screen_locked());
         assert!(security.screen_lock_password_draft().is_empty());
         assert!(security.screen_lock_status().is_empty());
-        assert!(security.screen_lock.last_user_activity_at > stale_activity);
-    }
-
-    #[test]
-    fn locked_screen_does_not_record_background_activity() {
-        let mut security = security_state();
-        security.activate_screen_lock("locked".to_string());
-        let locked_at = security.screen_lock.last_user_activity_at;
-
-        security.record_screen_lock_user_activity();
-
-        assert_eq!(security.screen_lock.last_user_activity_at, locked_at);
     }
 }
