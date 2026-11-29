@@ -16,9 +16,9 @@ use futures::channel::oneshot;
 use nyaterm_core::{
     AiSettings, AppSettingsSummary, CloudSyncSettings, CloudSyncState, CommandHistoryEntry,
     DeviceWindowManifest, Group, KeywordHighlightConfig, MainWindowState, OtpEntry, ProxyConfig,
-    ProxyGroup, QuickCommand, QuickCommandCategory, SavedConnection, SavedCredential,
-    SavedPassword, SshKey, TranslationSettings, TunnelConfig, TunnelGroup, WorkspaceId,
-    WorkspaceRestoreManifest,
+    ProxyGroup, ProxySubscription, QuickCommand, QuickCommandCategory, SavedConnection,
+    SavedCredential, SavedPassword, SshKey, TranslationSettings, TunnelConfig, TunnelGroup,
+    WorkspaceId, WorkspaceRestoreManifest,
 };
 
 use crate::maintenance::LocalStorageMaintenanceResult;
@@ -1127,6 +1127,7 @@ pub struct BootstrapSnapshot {
     pub tunnel_groups: Vec<TunnelGroup>,
     pub proxies: Vec<ProxyConfig>,
     pub proxy_groups: Vec<ProxyGroup>,
+    pub proxy_subscriptions: Vec<ProxySubscription>,
     pub quick_commands: Vec<QuickCommand>,
     pub quick_command_categories: Vec<QuickCommandCategory>,
     pub command_history: Vec<CommandHistoryEntry>,
@@ -1282,6 +1283,7 @@ impl LoadBootstrap {
             tunnel_groups: store.list_tunnel_groups()?,
             proxies: store.list_proxies()?,
             proxy_groups: store.list_proxy_groups()?,
+            proxy_subscriptions: store.list_proxy_subscriptions()?,
             quick_commands: quick_commands.commands,
             quick_command_categories: quick_commands.categories,
             command_history: store.list_command_history(64)?,

@@ -720,6 +720,19 @@ pub(crate) async fn connect_ssh_transport(
                 .await
                 .map_err(|error| anyhow::anyhow!("SSH connection via ProxyCommand failed: {error}"))
         }
+        "vless" | "hysteria2" | "trojan" => {
+            let stream =
+                crate::singbox_proxy::open_singbox_proxy_stream(proxy, &config.host, config.port)
+                    .await?;
+            client::connect_stream(ssh_client_config(config)?, stream, handler)
+                .await
+                .map_err(|error| {
+                    anyhow::anyhow!(
+                        "SSH connection via {} proxy failed: {error}",
+                        proxy.protocol
+                    )
+                })
+        }
         other => anyhow::bail!("unsupported SSH proxy protocol '{other}'"),
     }
 }

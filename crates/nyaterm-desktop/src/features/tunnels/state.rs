@@ -1,8 +1,9 @@
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
-use nyaterm_core::{ProxyConfig, ProxyGroup, TunnelConfig, TunnelGroup, uuid};
+use nyaterm_core::{ProxyConfig, ProxyGroup, ProxySubscription, TunnelConfig, TunnelGroup, uuid};
 use nyaterm_transport::{SshTunnelInfo, SshTunnelManager};
 
 use super::batch::{
@@ -11,6 +12,7 @@ use super::batch::{
 };
 use crate::features::formatting::tunnel_name;
 use crate::features::runtime_jobs::TunnelJobResult;
+use crate::models::{ProxyLatencyState, ProxySubscriptionDialogState};
 
 pub(in crate::features) struct TunnelFeatureState {
     catalog: TunnelCatalogState,
@@ -21,6 +23,12 @@ pub(in crate::features) struct TunnelFeatureState {
     rx: Option<UnboundedReceiver<TunnelJobResult>>,
     pending: Vec<String>,
     batches: TunnelBatchCoordinator,
+    syncing_subscriptions: HashSet<String>,
+    subscription_dialog: Option<ProxySubscriptionDialogState>,
+    proxy_latencies: HashMap<String, ProxyLatencyState>,
+    proxy_latency_generations: HashMap<String, u64>,
+    proxy_latency_next_gen: u64,
+    proxy_latency_batch_gen: Option<u64>,
 }
 
 pub(in crate::features) struct TunnelCatalogState {
@@ -28,6 +36,7 @@ pub(in crate::features) struct TunnelCatalogState {
     tunnel_groups: Vec<TunnelGroup>,
     proxies: Vec<ProxyConfig>,
     proxy_groups: Vec<ProxyGroup>,
+    proxy_subscriptions: Vec<ProxySubscription>,
 }
 
 pub(in crate::features) struct TunnelGroupRemoval {
@@ -68,12 +77,14 @@ impl TunnelCatalogState {
         tunnel_groups: Vec<TunnelGroup>,
         proxies: Vec<ProxyConfig>,
         proxy_groups: Vec<ProxyGroup>,
+        proxy_subscriptions: Vec<ProxySubscription>,
     ) -> Self {
         Self {
             tunnels,
             tunnel_groups,
             proxies,
             proxy_groups,
+            proxy_subscriptions,
         }
     }
 }
@@ -88,6 +99,12 @@ impl TunnelFeatureState {
             rx: Some(rx),
             pending: Vec::new(),
             batches: TunnelBatchCoordinator::default(),
+            syncing_subscriptions: HashSet::new(),
+            subscription_dialog: None,
+            proxy_latencies: HashMap::new(),
+            proxy_latency_generations: HashMap::new(),
+            proxy_latency_next_gen: 0,
+            proxy_latency_batch_gen: None,
         }
     }
 
@@ -111,14 +128,195 @@ impl TunnelFeatureState {
         &self.catalog.proxy_groups
     }
 
+    pub(in crate::features) fn proxy_subscriptions(&self) -> &[ProxySubscription] {
+        &self.catalog.proxy_subscriptions
+    }
+
+    pub(in crate::features) fn subscription_name(&self, subscription_id: &str) -> Option<&str> {
+        self.catalog
+            .proxy_subscriptions
+            .iter()
+            .find(|sub| sub.id == subscription_id)
+            .map(|sub| sub.name.as_str())
+    }
+
+    pub(in crate::features) fn saved_node_keys_for_subscription(
+        &self,
+        subscription_id: &str,
+    ) -> HashSet<String> {
+        self.catalog
+            .proxies
+            .iter()
+            .filter(|proxy| proxy.subscription_id.as_deref() == Some(subscription_id))
+            .map(|proxy| {
+                proxy
+                    .subscription_node_key
+                    .clone()
+                    .unwrap_or_else(|| proxy.name.clone())
+            })
+            .collect()
+    }
+
+    pub(in crate::features) fn saved_count_for_subscription(&self, subscription_id: &str) -> usize {
+        self.catalog
+            .proxies
+            .iter()
+            .filter(|proxy| proxy.subscription_id.as_deref() == Some(subscription_id))
+            .count()
+    }
+
+    pub(in crate::features) fn is_subscription_syncing(&self, subscription_id: &str) -> bool {
+        self.syncing_subscriptions.contains(subscription_id)
+    }
+
+    pub(in crate::features) fn begin_subscription_sync(&mut self, subscription_id: &str) -> bool {
+        self.syncing_subscriptions
+            .insert(subscription_id.to_string())
+    }
+
+    pub(in crate::features) fn finish_subscription_sync(&mut self, subscription_id: &str) {
+        self.syncing_subscriptions.remove(subscription_id);
+    }
+
+    pub(in crate::features) fn subscription_dialog(&self) -> Option<&ProxySubscriptionDialogState> {
+        self.subscription_dialog.as_ref()
+    }
+
+    pub(in crate::features) fn subscription_dialog_mut(
+        &mut self,
+    ) -> Option<&mut ProxySubscriptionDialogState> {
+        self.subscription_dialog.as_mut()
+    }
+
+    pub(in crate::features) fn set_subscription_dialog(
+        &mut self,
+        dialog: Option<ProxySubscriptionDialogState>,
+    ) {
+        self.subscription_dialog = dialog;
+    }
+
+    pub(in crate::features) fn proxy_latency(&self, proxy_id: &str) -> Option<&ProxyLatencyState> {
+        self.proxy_latencies.get(proxy_id)
+    }
+
+    pub(in crate::features) fn is_testing_all_proxies(&self) -> bool {
+        self.proxy_latency_batch_gen.is_some()
+    }
+
+    pub(in crate::features) fn begin_proxy_latency_test(
+        &mut self,
+        proxy_ids: &[String],
+        batch_all: bool,
+    ) -> u64 {
+        self.proxy_latency_next_gen = self.proxy_latency_next_gen.wrapping_add(1).max(1);
+        let next_gen = self.proxy_latency_next_gen;
+        if batch_all {
+            self.proxy_latency_batch_gen = Some(next_gen);
+        }
+        for id in proxy_ids {
+            self.proxy_latency_generations.insert(id.clone(), next_gen);
+            self.proxy_latencies
+                .insert(id.clone(), ProxyLatencyState::Testing);
+        }
+        next_gen
+    }
+
+    pub(in crate::features) fn set_proxy_latency_result(
+        &mut self,
+        generation: u64,
+        proxy_id: String,
+        state: ProxyLatencyState,
+    ) {
+        if self.proxy_latency_generations.get(&proxy_id).copied() == Some(generation) {
+            self.proxy_latencies.insert(proxy_id, state);
+        }
+    }
+
+    pub(in crate::features) fn finish_proxy_latency_test(&mut self, generation: u64) {
+        if self.proxy_latency_batch_gen == Some(generation) {
+            self.proxy_latency_batch_gen = None;
+        }
+        for (proxy_id, entry_gen) in &self.proxy_latency_generations {
+            if *entry_gen == generation
+                && matches!(
+                    self.proxy_latencies.get(proxy_id),
+                    Some(ProxyLatencyState::Testing)
+                )
+            {
+                self.proxy_latencies.insert(
+                    proxy_id.clone(),
+                    ProxyLatencyState::Failed("failed".to_string()),
+                );
+            }
+        }
+    }
+
+    pub(in crate::features) fn proxy_subscriptions_with_upsert(
+        &self,
+        subscription: ProxySubscription,
+    ) -> Vec<ProxySubscription> {
+        let mut subscriptions = self.catalog.proxy_subscriptions.clone();
+        if let Some(existing) = subscriptions
+            .iter_mut()
+            .find(|existing| existing.id == subscription.id)
+        {
+            *existing = subscription;
+        } else {
+            subscriptions.push(subscription);
+        }
+        subscriptions
+    }
+
+    pub(in crate::features) fn proxy_subscriptions_without(
+        &self,
+        subscription_id: &str,
+    ) -> (Vec<ProxySubscription>, Vec<ProxyConfig>, bool) {
+        let mut subscriptions = self.catalog.proxy_subscriptions.clone();
+        let before = subscriptions.len();
+        subscriptions.retain(|sub| sub.id != subscription_id);
+        let deleted = subscriptions.len() != before;
+        let mut proxies = self.catalog.proxies.clone();
+        for proxy in &mut proxies {
+            if proxy.subscription_id.as_deref() == Some(subscription_id) {
+                proxy.subscription_id = None;
+                proxy.subscription_node_key = None;
+                proxy.subscription_custom_name = None;
+            }
+        }
+        (subscriptions, proxies, deleted)
+    }
+
+    pub(in crate::features) fn commit_proxy_subscriptions(
+        &mut self,
+        subscriptions: Vec<ProxySubscription>,
+    ) {
+        self.catalog.proxy_subscriptions = subscriptions;
+    }
+
+    pub(in crate::features) fn commit_proxies_and_subscriptions(
+        &mut self,
+        proxies: Vec<ProxyConfig>,
+        subscriptions: Vec<ProxySubscription>,
+    ) {
+        self.catalog.proxies = proxies;
+        self.catalog.proxy_subscriptions = subscriptions;
+    }
+
     pub(in crate::features) fn replace_loaded_catalog(
         &mut self,
         tunnels: Vec<TunnelConfig>,
         tunnel_groups: Vec<TunnelGroup>,
         proxies: Vec<ProxyConfig>,
         proxy_groups: Vec<ProxyGroup>,
+        proxy_subscriptions: Vec<ProxySubscription>,
     ) {
-        self.catalog = TunnelCatalogState::new(tunnels, tunnel_groups, proxies, proxy_groups);
+        self.catalog = TunnelCatalogState::new(
+            tunnels,
+            tunnel_groups,
+            proxies,
+            proxy_groups,
+            proxy_subscriptions,
+        );
     }
 
     pub(in crate::features) fn has_tunnel_group(&self, group_id: &str) -> bool {
@@ -497,6 +695,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
+            Vec::new(),
         ));
         assert!(tunnels.begin_job("tunnel-1".to_string()));
         assert!(!tunnels.begin_job("tunnel-1".to_string()));
@@ -546,6 +745,7 @@ mod tests {
                 name: "Original proxy group".to_string(),
                 sort_order: 0,
             }],
+            Vec::new(),
         ));
 
         let moved = tunnels
@@ -591,6 +791,7 @@ mod tests {
                 name: "Proxy group".to_string(),
                 sort_order: 0,
             }],
+            Vec::new(),
         ));
 
         let removal = tunnels.without_tunnel_group("group-1");
@@ -649,6 +850,7 @@ mod tests {
                     sort_order: 1,
                 },
             ],
+            Vec::new(),
             Vec::new(),
             Vec::new(),
         ));

@@ -534,6 +534,8 @@ impl NyaTermApp {
             self.apply_network_tunnel_editor_input(field, text, cx);
         } else if let Some(field) = id.strip_prefix("network.proxy-editor.") {
             self.apply_network_proxy_editor_input(field, text, cx);
+        } else if let Some(field) = id.strip_prefix("network.proxy-sub.") {
+            self.apply_proxy_subscription_input(field, text, cx);
         } else if id.as_ref() == "network.group-editor.name" {
             self.apply_network_group_editor_name(text, cx);
         } else if id.as_ref() == "transfer.new-folder.name" {

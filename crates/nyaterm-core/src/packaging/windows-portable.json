@@ -11,7 +11,9 @@
     "nyaterm-mcp.exe"
   ],
   "support_files": [
-    "conpty/LICENSE.txt"
+    "conpty/LICENSE.txt",
+    "sing-box.exe",
+    "sing-box-LICENSE.txt"
   ],
   "conpty_files": {
     "x86_64-pc-windows-msvc": [

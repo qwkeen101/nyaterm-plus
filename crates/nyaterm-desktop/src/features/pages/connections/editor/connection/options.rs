@@ -220,6 +220,11 @@ pub(in crate::features) fn proxy_choices(
                 .filter(|part| !part.is_empty())
                 .collect::<Vec<_>>()
                 .join(" · ")
+        } else if proxy.is_singbox_protocol() {
+            match proxy.protocol.as_str() {
+                "hysteria2" => "HY2".to_string(),
+                _ => protocol.clone(),
+            }
         } else {
             [
                 format!("{} {}:{}", protocol, proxy.host, proxy.port),

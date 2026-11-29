@@ -370,6 +370,14 @@ async fn open_stream(
                     )
                     .await?,
                 ),
+                "vless" | "hysteria2" | "trojan" => Box::new(
+                    crate::singbox_proxy::open_singbox_proxy_stream(
+                        &proxy,
+                        &config.host,
+                        config.port,
+                    )
+                    .await?,
+                ),
                 _ => anyhow::bail!("unsupported proxy protocol"),
             };
             return Ok((stream, None));

@@ -1,0 +1,13 @@
+{
+  "version": "1.14.6",
+  "targets": {
+    "x86_64-pc-windows-msvc": {
+      "archive": "sing-box-1.14.6-windows-amd64.zip",
+      "sha256": "c298c9c295d320ac838aa284a36121cd6f1450feb6768b56fa4ed59f0d24517b"
+    },
+    "aarch64-pc-windows-msvc": {
+      "archive": "sing-box-1.14.6-windows-arm64.zip",
+      "sha256": ""
+    }
+  }
+}

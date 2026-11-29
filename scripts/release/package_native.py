@@ -21,6 +21,7 @@ from functools import lru_cache
 from pathlib import Path
 
 import prepare_conpty
+import prepare_singbox
 import linux_appimage
 import linux_icons
 import spice_associations
@@ -69,6 +70,27 @@ def copy_conpty(destination: Path, target: str) -> list[Path]:
     license_output = destination / "conpty" / "LICENSE.txt"
     shutil.copy2(CONPTY_LICENSE, license_output)
     copied.append(license_output)
+    return copied
+
+
+def singbox_files(target: str) -> tuple[str, ...]:
+    if "windows" not in target:
+        return ()
+    return ("sing-box.exe", "sing-box-LICENSE.txt")
+
+
+def copy_singbox(destination: Path, target: str) -> list[Path]:
+    source_root = prepare_singbox.STAGING / target
+    copied = []
+    for name in singbox_files(target):
+        source = source_root / name
+        if not source.is_file():
+            prepare_singbox.prepare(target)
+        if not source.is_file():
+            raise FileNotFoundError(f"prepared sing-box file not found: {source}")
+        output = destination / name
+        shutil.copy2(source, output)
+        copied.append(output)
     return copied
 
 
@@ -417,6 +439,7 @@ def create_windows_packages(
     portable_root.mkdir()
     shutil.copy2(binary, portable_root / "NyaTerm.exe")
     copy_helpers(portable_root, info.target)
+    copy_singbox(portable_root, info.target)
     copy_conpty(portable_root, info.target)
     (portable_root / PORTABLE_MARKER).touch()
     placeholder = portable_root / windows_portable.LAYOUT["data_placeholder"]
@@ -439,6 +462,7 @@ def create_windows_packages(
     installer_root.mkdir()
     shutil.copy2(binary, installer_root / "NyaTerm.exe")
     installer_helpers = copy_helpers(installer_root, info.target)
+    installer_singbox = copy_singbox(installer_root, info.target)
     installer_conpty = copy_conpty(installer_root, info.target)
     copy_release_documents(installer_root, version)
     shutil.copy2(ICON_DIR / "icon.ico", installer_root / "icon.ico")
@@ -449,6 +473,12 @@ def create_windows_packages(
     )
     helper_uninstall = nsis_indent.join(
         f'Delete "$INSTDIR\\{path.name}"' for path in installer_helpers
+    )
+    singbox_install = nsis_indent.join(
+        f'File "{nsis_path(path)}"' for path in installer_singbox
+    )
+    singbox_uninstall = nsis_indent.join(
+        f'Delete "$INSTDIR\\{path.name}"' for path in installer_singbox
     )
     conpty_install = nsis_indent.join(
         f'SetOutPath "$INSTDIR\\{nsis_relative_path(path.parent.relative_to(installer_root))}"\n'
@@ -506,6 +536,26 @@ def create_windows_packages(
         for scheme in identity.url_schemes
     )
 
+    ps_detect_cmd = (
+        "$ErrorActionPreference='SilentlyContinue';$ProgressPreference='SilentlyContinue';"
+        "$d=[IO.Path]::GetFullPath($env:NYATERM_INSTDIR).TrimEnd([char]92)+[char]92;"
+        "$n='NyaTerm.exe','nyaterm-mcp.exe','sing-box.exe','OpenConsole.exe';"
+        "if(@(Get-CimInstance Win32_Process|?{$_.ExecutablePath-and$_.ExecutablePath.StartsWith($d,5)-and$n-contains$_.Name}).Count){exit 1}"
+    )
+    ps_close_cmd = (
+        "$ErrorActionPreference='SilentlyContinue';$ProgressPreference='SilentlyContinue';"
+        "$d=[IO.Path]::GetFullPath($env:NYATERM_INSTDIR).TrimEnd([char]92)+[char]92;"
+        "$n='NyaTerm.exe','nyaterm-mcp.exe','sing-box.exe','OpenConsole.exe';"
+        "$f={@(Get-CimInstance Win32_Process|?{$_.ExecutablePath-and$_.ExecutablePath.StartsWith($d,5)-and$n-contains$_.Name})};"
+        "foreach($p in &$f){if($p.Name-ieq'NyaTerm.exe'){(Get-Process -Id $p.ProcessId).CloseMainWindow()|Out-Null}};"
+        "for($i=0;$i-lt20-and(&$f).Count;$i++){Start-Sleep -Milliseconds 100};"
+        "foreach($p in &$f){Stop-Process -Id $p.ProcessId -Force};"
+        "for($i=0;$i-lt30-and(&$f).Count;$i++){Start-Sleep -Milliseconds 100};"
+        "if((&$f).Count){exit 1}"
+    )
+    nsis_ps_detect = ps_detect_cmd.replace("$", "$$")
+    nsis_ps_close = ps_close_cmd.replace("$", "$$")
+
     script.write_text(
         textwrap.dedent(
             rf"""
@@ -514,6 +564,7 @@ def create_windows_packages(
             SetCompressor /SOLID lzma
 
             !include "MUI2.nsh"
+            !include "LogicLib.nsh"
             !define MUI_ICON "{nsis_path(ICON_DIR / 'icon.ico')}"
             !define MUI_UNICON "{nsis_path(ICON_DIR / 'icon.ico')}"
 
@@ -530,6 +581,7 @@ def create_windows_packages(
             VIAddVersionKey "LegalCopyright" "Copyright Kang"
 
             !insertmacro MUI_PAGE_WELCOME
+            !define MUI_PAGE_CUSTOMFUNCTION_LEAVE EnsureTargetAppClosed
             !insertmacro MUI_PAGE_DIRECTORY
             !insertmacro MUI_PAGE_INSTFILES
             !define MUI_FINISHPAGE_RUN "$INSTDIR\NyaTerm.exe"
@@ -539,11 +591,98 @@ def create_windows_packages(
             !insertmacro MUI_UNPAGE_INSTFILES
             !insertmacro MUI_LANGUAGE "English"
 
+            !macro EnsureTargetAppClosed UN
+            Function ${{UN}}EnsureTargetAppClosed
+              Push $0
+              Push $1
+              Push $2
+              Push $3
+              ${{Do}}
+                StrCpy $2 "0"
+                ${{If}} ${{FileExists}} "$INSTDIR\NyaTerm.exe"
+                  ClearErrors
+                  FileOpen $0 "$INSTDIR\NyaTerm.exe" a
+                  ${{If}} ${{Errors}}
+                    StrCpy $2 "1"
+                  ${{Else}}
+                    FileClose $0
+                  ${{EndIf}}
+                ${{EndIf}}
+                ${{If}} $2 == "0"
+                ${{AndIf}} ${{FileExists}} "$INSTDIR\sing-box.exe"
+                  ClearErrors
+                  FileOpen $0 "$INSTDIR\sing-box.exe" a
+                  ${{If}} ${{Errors}}
+                    StrCpy $2 "1"
+                  ${{Else}}
+                    FileClose $0
+                  ${{EndIf}}
+                ${{EndIf}}
+                ${{If}} $2 == "0"
+                ${{AndIf}} ${{FileExists}} "$INSTDIR\nyaterm-mcp.exe"
+                  ClearErrors
+                  FileOpen $0 "$INSTDIR\nyaterm-mcp.exe" a
+                  ${{If}} ${{Errors}}
+                    StrCpy $2 "1"
+                  ${{Else}}
+                    FileClose $0
+                  ${{EndIf}}
+                ${{EndIf}}
+                ${{If}} $2 == "0"
+                  ${{ExitDo}}
+                ${{EndIf}}
+
+                System::Call 'kernel32::SetEnvironmentVariableW(w "NYATERM_INSTDIR", w "$INSTDIR")'
+                StrCpy $3 "$SYSDIR\WindowsPowerShell\v1.0\powershell.exe"
+                ${{If}} ${{FileExists}} "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+                  StrCpy $3 "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
+                ${{EndIf}}
+                nsExec::ExecToStack `"$3" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "{nsis_ps_detect}"`
+                Pop $0
+                Pop $1
+                ${{If}} $0 != "1"
+                  ${{ExitDo}}
+                ${{EndIf}}
+
+                MessageBox MB_ICONEXCLAMATION|MB_YESNO|MB_DEFBUTTON1 "{identity.display_name} is currently running in:$\r$\n$INSTDIR$\r$\n$\r$\nClose it automatically and continue?" /SD IDYES IDYES close_running_app
+                  Pop $3
+                  Pop $2
+                  Pop $1
+                  Pop $0
+                  Abort
+
+                close_running_app:
+                nsExec::ExecToStack `"$3" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "{nsis_ps_close}"`
+                Pop $0
+                Pop $1
+                ${{If}} $0 != "0"
+                  MessageBox MB_ICONSTOP|MB_RETRYCANCEL "Could not automatically close {identity.display_name}.$\r$\nPlease exit {identity.display_name} (including from the system tray) and click Retry." /SD IDCANCEL IDRETRY retry_running_check
+                    Pop $3
+                    Pop $2
+                    Pop $1
+                    Pop $0
+                    Abort
+                ${{EndIf}}
+                retry_running_check:
+                Sleep 200
+              ${{Loop}}
+              Pop $3
+              Pop $2
+              Pop $1
+              Pop $0
+            FunctionEnd
+            !macroend
+
+            !insertmacro EnsureTargetAppClosed ""
+            !insertmacro EnsureTargetAppClosed "un."
+
             Section "{identity.display_name}" SecMain
+              Call EnsureTargetAppClosed
               SetOutPath "$INSTDIR"
               Delete "$INSTDIR\nyaterm-activex-helper.exe"
               File "{nsis_path(installer_root / 'NyaTerm.exe')}"
               {helper_install}
+              {singbox_install}
               File "{nsis_path(installer_root / 'LICENSE')}"
               File "{nsis_path(installer_root / 'VERSION')}"
               File "{nsis_path(installer_root / 'icon.ico')}"
@@ -563,11 +702,13 @@ def create_windows_packages(
             SectionEnd
 
             Section "Uninstall"
+              Call un.EnsureTargetAppClosed
               Delete "$DESKTOP\{identity.display_name}.lnk"
               Delete "$SMPROGRAMS\{identity.display_name}\{identity.display_name}.lnk"
               RMDir "$SMPROGRAMS\{identity.display_name}"
               Delete "$INSTDIR\NyaTerm.exe"
               {helper_uninstall}
+              {singbox_uninstall}
               {conpty_uninstall}
               {conpty_uninstall_dirs}
               Delete "$INSTDIR\LICENSE"

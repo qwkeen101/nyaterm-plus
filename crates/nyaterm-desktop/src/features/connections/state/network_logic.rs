@@ -220,6 +220,17 @@ fn network_proxy_editor_field_mut(editor: &mut NetworkProxyEditorState) -> &mut 
         NetworkProxyEditorField::Command => &mut editor.command,
         NetworkProxyEditorField::Username => &mut editor.username,
         NetworkProxyEditorField::Password => editor.password.expose_secret_mut(),
+        NetworkProxyEditorField::ImportUri => editor.import_uri.expose_secret_mut(),
+        NetworkProxyEditorField::Sni => &mut editor.sni,
+        NetworkProxyEditorField::Fingerprint => &mut editor.fingerprint,
+        NetworkProxyEditorField::Flow => &mut editor.flow,
+        NetworkProxyEditorField::TransportPath => &mut editor.transport_path,
+        NetworkProxyEditorField::TransportHost => &mut editor.transport_host,
+        NetworkProxyEditorField::ServiceName => &mut editor.service_name,
+        NetworkProxyEditorField::RealityPublicKey => &mut editor.reality_public_key,
+        NetworkProxyEditorField::RealityShortId => &mut editor.reality_short_id,
+        NetworkProxyEditorField::ObfsPassword => editor.obfs_password.expose_secret_mut(),
+        NetworkProxyEditorField::Ports => &mut editor.ports,
     }
 }
 
@@ -228,12 +239,36 @@ pub(super) fn set_network_proxy_protocol(
     protocol: &str,
 ) -> Option<String> {
     let editor = proxy_editor.as_mut()?;
-    editor.protocol = match protocol {
+    let next = match protocol {
         "http" => "http",
         "proxycommand" => "proxycommand",
+        "vless" => "vless",
+        "hysteria2" => "hysteria2",
+        "trojan" => "trojan",
         _ => "socks5",
+    };
+    let changed = editor.protocol != next;
+    editor.protocol = next.to_string();
+    if changed {
+        if editor.is_singbox_node() && (editor.port.is_empty() || editor.port == "1080") {
+            editor.port = "443".to_string();
+        }
+        if editor.is_singbox_node() && editor.host == "127.0.0.1" {
+            editor.host.clear();
+        }
+        if editor.is_vless() && editor.security.is_empty() {
+            editor.security = "reality".to_string();
+        }
+        if editor.is_trojan() && (editor.security.is_empty() || editor.security == "reality") {
+            editor.security = "tls".to_string();
+        }
+        if (editor.is_vless() || editor.is_trojan()) && editor.transport.is_empty() {
+            editor.transport = "tcp".to_string();
+        }
+        if editor.is_vless() && editor.fingerprint.is_empty() {
+            editor.fingerprint = "chrome".to_string();
+        }
     }
-    .to_string();
     if editor.is_proxy_command() {
         editor.focused_field = match editor.focused_field {
             NetworkProxyEditorField::Host
@@ -247,6 +282,116 @@ pub(super) fn set_network_proxy_protocol(
     }
     editor.error = None;
     Some(editor.protocol.clone())
+}
+
+pub(super) fn set_network_proxy_security(
+    proxy_editor: &mut Option<NetworkProxyEditorState>,
+    security: &str,
+) -> bool {
+    let Some(editor) = proxy_editor.as_mut() else {
+        return false;
+    };
+    editor.security = match security {
+        "reality" => "reality",
+        "none" => "none",
+        _ => "tls",
+    }
+    .to_string();
+    if editor.security == "reality" && editor.fingerprint.is_empty() {
+        editor.fingerprint = "chrome".to_string();
+    }
+    editor.error = None;
+    true
+}
+
+pub(super) fn set_network_proxy_transport(
+    proxy_editor: &mut Option<NetworkProxyEditorState>,
+    transport: &str,
+) -> bool {
+    let Some(editor) = proxy_editor.as_mut() else {
+        return false;
+    };
+    editor.transport = match transport {
+        "ws" => "ws",
+        "grpc" => "grpc",
+        "httpupgrade" => "httpupgrade",
+        "http" => "http",
+        _ => "tcp",
+    }
+    .to_string();
+    editor.error = None;
+    true
+}
+
+pub(super) fn set_network_proxy_obfs_type(
+    proxy_editor: &mut Option<NetworkProxyEditorState>,
+    obfs_type: &str,
+) -> bool {
+    let Some(editor) = proxy_editor.as_mut() else {
+        return false;
+    };
+    editor.obfs_type = match obfs_type {
+        "salamander" => "salamander".to_string(),
+        _ => String::new(),
+    };
+    editor.error = None;
+    true
+}
+
+pub(super) fn toggle_network_proxy_insecure(
+    proxy_editor: &mut Option<NetworkProxyEditorState>,
+) -> Option<bool> {
+    let editor = proxy_editor.as_mut()?;
+    editor.insecure = !editor.insecure;
+    editor.error = None;
+    Some(editor.insecure)
+}
+
+pub(super) fn apply_parsed_network_proxy_node(
+    proxy_editor: &mut Option<NetworkProxyEditorState>,
+    node: &nyaterm_core::proxy_nodes::ParsedProxyNode,
+) -> bool {
+    let Some(editor) = proxy_editor.as_mut() else {
+        return false;
+    };
+    if editor.name.trim().is_empty() || editor.id.is_none() {
+        editor.name = node.name.clone();
+    }
+    editor.protocol = node.protocol.clone();
+    editor.host = node.host.clone();
+    editor.port = node.port.to_string();
+    editor.username = node.username.clone().unwrap_or_default();
+    editor.password = node.password.clone().unwrap_or_default();
+    editor.existing_password = None;
+    editor.password_id = None;
+    let opts = node.node_options.clone().unwrap_or_default();
+    editor.sni = opts.sni.unwrap_or_default();
+    editor.insecure = opts.insecure;
+    editor.fingerprint = opts.fingerprint.unwrap_or_default();
+    editor.security = opts.security.unwrap_or_else(|| {
+        if matches!(node.protocol.as_str(), "vless" | "trojan") {
+            "tls".to_string()
+        } else {
+            String::new()
+        }
+    });
+    editor.flow = opts.flow.unwrap_or_default();
+    editor.transport = opts.transport.unwrap_or_else(|| "tcp".to_string());
+    editor.transport_path = opts.transport_path.unwrap_or_default();
+    editor.transport_host = opts.transport_host.unwrap_or_default();
+    editor.service_name = opts.service_name.unwrap_or_default();
+    editor.reality_public_key = opts.reality_public_key.unwrap_or_default();
+    editor.reality_short_id = opts.reality_short_id.unwrap_or_default();
+    editor.obfs_type = opts.obfs_type.unwrap_or_default();
+    editor.obfs_password = opts.obfs_password.unwrap_or_default();
+    editor.existing_obfs_password = None;
+    editor.ports = opts.ports.unwrap_or_default();
+    editor.alpn = opts.alpn;
+    editor.pin_sha256 = opts.pin_sha256;
+    editor.up_mbps = opts.up_mbps;
+    editor.down_mbps = opts.down_mbps;
+    editor.error = None;
+    true
 }
 
 pub(super) fn set_network_proxy_group(

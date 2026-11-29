@@ -76,12 +76,14 @@ use self::list_logic::{
     sync_connection_search_expansion,
 };
 use self::network_logic::{
-    clear_network_proxy_editor, clear_network_tunnel_editor, remove_network_group_references,
-    remove_network_item_references, set_network_group_editor_error, set_network_group_editor_name,
-    set_network_proxy_editor_error, set_network_proxy_editor_field, set_network_proxy_group,
-    set_network_proxy_protocol, set_network_tunnel_bind_localhost, set_network_tunnel_connection,
+    apply_parsed_network_proxy_node, clear_network_proxy_editor, clear_network_tunnel_editor,
+    remove_network_group_references, remove_network_item_references,
+    set_network_group_editor_error, set_network_group_editor_name, set_network_proxy_editor_error,
+    set_network_proxy_editor_field, set_network_proxy_group, set_network_proxy_obfs_type,
+    set_network_proxy_protocol, set_network_proxy_security, set_network_proxy_transport,
+    set_network_tunnel_bind_localhost, set_network_tunnel_connection,
     set_network_tunnel_editor_error, set_network_tunnel_editor_field, set_network_tunnel_group,
-    set_network_tunnel_type, toggle_network_tunnel_auto_open,
+    set_network_tunnel_type, toggle_network_proxy_insecure, toggle_network_tunnel_auto_open,
 };
 
 pub(in crate::features) struct ConnectionFeatureState {
@@ -1909,6 +1911,29 @@ impl ConnectionFeatureState {
         self.network.set_proxy_protocol(protocol)
     }
 
+    pub fn set_network_proxy_security(&mut self, security: &str) -> bool {
+        self.network.set_proxy_security(security)
+    }
+
+    pub fn set_network_proxy_transport(&mut self, transport: &str) -> bool {
+        self.network.set_proxy_transport(transport)
+    }
+
+    pub fn set_network_proxy_obfs_type(&mut self, obfs_type: &str) -> bool {
+        self.network.set_proxy_obfs_type(obfs_type)
+    }
+
+    pub fn toggle_network_proxy_insecure(&mut self) -> Option<bool> {
+        self.network.toggle_proxy_insecure()
+    }
+
+    pub fn apply_parsed_network_proxy_node(
+        &mut self,
+        node: &nyaterm_core::proxy_nodes::ParsedProxyNode,
+    ) -> bool {
+        self.network.apply_parsed_proxy_node(node)
+    }
+
     pub fn set_network_proxy_group(&mut self, group_id: Option<String>) -> bool {
         self.network.set_proxy_group(group_id)
     }
@@ -2841,6 +2866,29 @@ impl NetworkFeatureState {
 
     pub fn set_proxy_protocol(&mut self, protocol: &str) -> Option<String> {
         set_network_proxy_protocol(&mut self.proxy_editor, protocol)
+    }
+
+    pub fn set_proxy_security(&mut self, security: &str) -> bool {
+        set_network_proxy_security(&mut self.proxy_editor, security)
+    }
+
+    pub fn set_proxy_transport(&mut self, transport: &str) -> bool {
+        set_network_proxy_transport(&mut self.proxy_editor, transport)
+    }
+
+    pub fn set_proxy_obfs_type(&mut self, obfs_type: &str) -> bool {
+        set_network_proxy_obfs_type(&mut self.proxy_editor, obfs_type)
+    }
+
+    pub fn toggle_proxy_insecure(&mut self) -> Option<bool> {
+        toggle_network_proxy_insecure(&mut self.proxy_editor)
+    }
+
+    pub fn apply_parsed_proxy_node(
+        &mut self,
+        node: &nyaterm_core::proxy_nodes::ParsedProxyNode,
+    ) -> bool {
+        apply_parsed_network_proxy_node(&mut self.proxy_editor, node)
     }
 
     pub fn set_proxy_group(&mut self, group_id: Option<String>) -> bool {

@@ -105,6 +105,7 @@ async fn proxy(protocol: &str, target: u16, auth: bool) -> (SshProxyConfig, Join
             command: None,
             username: auth.then(|| "proxy-user".into()),
             password: auth.then(|| "proxy-password".into()),
+            node_options: None,
         },
         task,
     )
@@ -336,6 +337,7 @@ async fn multi_level_jumps_and_proxied_first_jump_release_every_connection() {
                 command: None,
                 username: None,
                 password: None,
+                node_options: None,
             };
             exchange(NetworkRouteConfig {
                 host: "127.0.0.1".into(),
@@ -417,6 +419,7 @@ async fn proxy_refusal_is_reported_before_a_telnet_session_exists() {
             command: None,
             username: Some("proxy-user".into()),
             password: Some("proxy-password".into()),
+            node_options: None,
         };
         let error = tokio::task::spawn_blocking(move || {
             worker_manager.create_telnet_session(TelnetSessionConfig {
@@ -461,6 +464,7 @@ async fn cancellation_interrupts_pending_proxy_handshake_and_closes_the_socket()
                     command: None,
                     username: None,
                     password: None,
+                    node_options: None,
                 }),
                 jump: None,
             },
@@ -496,6 +500,7 @@ async fn stalled_proxy_handshake_has_a_network_timeout() {
             command: None,
             username: None,
             password: None,
+            node_options: None,
         }),
         jump: None,
     }));
@@ -719,6 +724,7 @@ async fn cancelling_a_proxy_command_route_reaps_its_process() {
                     command: Some("printf '%s\\n' \"$$\"; exec cat".into()),
                     username: None,
                     password: None,
+                    node_options: None,
                 }),
             },
             attempt.clone(),
@@ -767,6 +773,7 @@ async fn a_proxy_command_exit_delivers_final_output_and_a_session_exit_without_s
                 command: Some("printf public-output; printf private-stderr >&2; exit 1".into()),
                 username: None,
                 password: None,
+                node_options: None,
             }),
             ..Default::default()
         })
@@ -811,6 +818,7 @@ async fn proxy_command_routes_forward_bytes_and_close_the_owned_process() {
                 command: Some("exec cat".into()),
                 username: None,
                 password: None,
+                node_options: None,
             }),
         };
         tokio::task::spawn_blocking(move || {
@@ -928,6 +936,7 @@ async fn retarget_keeps_proxy_and_remote_dns_after_original_route_closes() {
             command: None,
             username: None,
             password: None,
+            node_options: None,
         }),
         jump: None,
     })
@@ -1001,6 +1010,7 @@ async fn redirected_route_never_falls_back_to_direct_after_proxy_refuses_all_add
             command: None,
             username: None,
             password: None,
+            node_options: None,
         }),
         jump: None,
     })

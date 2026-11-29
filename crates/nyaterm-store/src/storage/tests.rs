@@ -515,6 +515,80 @@ fn proxy_ciphertext_round_trips_and_keeps_released_backup_password_contract() {
 }
 
 #[test]
+fn hysteria2_obfs_password_and_proxy_subscription_urls_are_encrypted_at_rest() {
+    let dir = TestTempDir::new("nyaterm-proxy-sub-encryption");
+    let store = ConnectionStore::open(dir.path()).unwrap();
+    store
+        .save_master_password(Some("fixture-master-password"))
+        .unwrap();
+
+    let hy2_secret = "hy2-auth-secret-42";
+    let obfs_secret = "salamander-secret-99";
+    let sub_url = "https://sub.example.com/api/v1/client/subscribe?token=secret-token-xyz";
+
+    let proxy = nyaterm_core::ProxyConfig {
+        id: "hy2-1".to_string(),
+        name: "HK Hy2".to_string(),
+        protocol: "hysteria2".to_string(),
+        host: "hk.example.com".to_string(),
+        port: 8443,
+        password: Some(hy2_secret.to_string().into()),
+        node_options: Some(nyaterm_core::ProxyNodeOptions {
+            sni: Some("hk.example.com".to_string()),
+            obfs_type: Some("salamander".to_string()),
+            obfs_password: Some(obfs_secret.to_string().into()),
+            ..nyaterm_core::ProxyNodeOptions::default()
+        }),
+        subscription_id: Some("sub-1".to_string()),
+        subscription_node_key: Some("HK Hy2".to_string()),
+        subscription_custom_name: Some(false),
+        ..nyaterm_core::ProxyConfig::default()
+    };
+    store.replace_proxies(&[proxy]).unwrap();
+
+    let raw_proxy: serde_json::Value = store
+        .read_json_table(
+            super::PROXIES_TABLE,
+            &entity_key(super::PROXY_PREFIX, "hy2-1"),
+        )
+        .unwrap()
+        .unwrap();
+    assert_ne!(raw_proxy["password"], hy2_secret);
+    assert_ne!(raw_proxy["node_options"]["obfs_password"], obfs_secret);
+
+    let loaded_proxies = store.list_proxies().unwrap();
+    assert_eq!(loaded_proxies.len(), 1);
+    assert_eq!(loaded_proxies[0].password.as_deref(), Some(hy2_secret));
+    assert_eq!(
+        loaded_proxies[0]
+            .node_options
+            .as_ref()
+            .and_then(|opts| opts.obfs_password.as_deref()),
+        Some(obfs_secret)
+    );
+
+    let sub = nyaterm_core::ProxySubscription {
+        id: "sub-1".to_string(),
+        name: "Main Sub".to_string(),
+        url: sub_url.to_string().into(),
+        group_id: None,
+        last_updated_at: Some(1_700_000_000),
+        last_fetched_count: 12,
+    };
+    store.replace_proxy_subscriptions(&[sub]).unwrap();
+
+    let raw_sub = store
+        .load_settings_doc_value(super::SETTINGS_PROXY_SUBSCRIPTIONS, serde_json::json!({}))
+        .unwrap();
+    assert_ne!(raw_sub["subscriptions"][0]["url"], sub_url);
+
+    let loaded_subs = store.list_proxy_subscriptions().unwrap();
+    assert_eq!(loaded_subs.len(), 1);
+    assert_eq!(loaded_subs[0].url.expose_secret(), sub_url);
+    assert_eq!(loaded_subs[0].last_fetched_count, 12);
+}
+
+#[test]
 fn accounts_preserve_masking_legacy_references_and_portable_snapshot_contracts() {
     use nyaterm_core::models::credentials::{ConnectionPasswordSource, SavedPassword};
     let source_dir = unique_temp_dir("account-portable-source");

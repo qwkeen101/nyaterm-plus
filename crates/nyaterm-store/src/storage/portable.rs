@@ -539,6 +539,18 @@ impl ConnectionStore {
                     ciphertext,
                 )?);
             }
+            if let Some(ciphertext) = record
+                .get("node_options")
+                .and_then(|opts| opts.get("obfs_password"))
+                .and_then(serde_json::Value::as_str)
+                .and_then(|value| value.strip_prefix(super::PROXY_SECRET_PREFIX))
+            {
+                record["node_options"]["obfs_password"] =
+                    serde_json::Value::String(crypto.decrypt_secret(
+                        token.as_deref().ok_or(StorageError::MissingMasterKey)?,
+                        ciphertext,
+                    )?);
+            }
         }
         // Released .nya readers expect this field in plaintext inside the
         // independently encrypted backup envelope. Retain that contract and

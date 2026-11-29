@@ -506,7 +506,14 @@ impl NyaTermApp {
                 cx,
             ),
             "network-proxy-editor-protocol" => self.set_network_proxy_protocol(value, cx),
+            "network-proxy-editor-security" => self.set_network_proxy_security(value, cx),
+            "network-proxy-editor-transport" => self.set_network_proxy_transport(value, cx),
+            "network-proxy-editor-obfs" => self.set_network_proxy_obfs_type(value, cx),
             "network-proxy-editor-group" => self.set_network_proxy_group(
+                (value != NO_SELECTION_VALUE).then(|| value.to_string()),
+                cx,
+            ),
+            "network-proxy-sub-group" => self.set_proxy_subscription_group(
                 (value != NO_SELECTION_VALUE).then(|| value.to_string()),
                 cx,
             ),

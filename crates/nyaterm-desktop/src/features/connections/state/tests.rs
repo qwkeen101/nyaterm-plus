@@ -2594,6 +2594,7 @@ fn network_proxy_editor(id: &str) -> NetworkProxyEditorState {
         group_id: None,
         focused_field: NetworkProxyEditorField::Name,
         error: None,
+        ..NetworkProxyEditorState::default()
     }
 }
 

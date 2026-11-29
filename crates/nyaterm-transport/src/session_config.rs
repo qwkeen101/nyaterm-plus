@@ -509,7 +509,7 @@ impl SshSessionConfig {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct SshProxyConfig {
     pub protocol: String,
     pub host: String,
@@ -517,6 +517,7 @@ pub struct SshProxyConfig {
     pub command: Option<String>,
     pub username: Option<String>,
     pub password: Option<SecretString>,
+    pub node_options: Option<nyaterm_core::ProxyNodeOptions>,
 }
 
 impl std::fmt::Debug for SshProxyConfig {
@@ -528,6 +529,7 @@ impl std::fmt::Debug for SshProxyConfig {
             .field("command", &self.command.as_ref().map(|_| "<redacted>"))
             .field("username", &self.username)
             .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("node_options", &self.node_options)
             .finish()
     }
 }

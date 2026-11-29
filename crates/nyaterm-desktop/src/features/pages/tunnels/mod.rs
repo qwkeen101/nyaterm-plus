@@ -8,7 +8,7 @@ use gpui::{
 use std::collections::HashMap;
 
 use crate::models::NetworkTab;
-use nyaterm_ui::{NyaScrollable, NyaTabItem, NyaTabs};
+use nyaterm_ui::{NyaButton, NyaButtonVariant, NyaScrollable, NyaTabItem, NyaTabs};
 
 use super::super::NyaTermApp;
 
@@ -17,7 +17,10 @@ mod proxy;
 mod tunnel;
 
 use common::network_group_editor_content;
-use proxy::{network_proxy_editor_content, proxy_section, proxy_sections};
+use proxy::{
+    network_proxy_editor_content, network_proxy_subscription_dialog_content, proxy_section,
+    proxy_sections, proxy_subscriptions_section,
+};
 use tunnel::{network_tunnel_editor_content, tunnel_section, tunnel_sections};
 
 impl NyaTermApp {
@@ -66,14 +69,22 @@ impl NyaTermApp {
         }
 
         let mut proxy_list = div().flex().flex_col().gap_2();
-        if self.tunnel_state.proxies().is_empty() && self.tunnel_state.proxy_groups().is_empty() {
+        if let Some(subs_section) = proxy_subscriptions_section(palette, self, cx) {
+            proxy_list = proxy_list.child(subs_section);
+        }
+        if self.tunnel_state.proxies().is_empty()
+            && self.tunnel_state.proxy_groups().is_empty()
+            && self.tunnel_state.proxy_subscriptions().is_empty()
+        {
             proxy_list = proxy_list.child(network_empty_state(
                 palette,
                 "icons/network.svg",
                 t!("network.noProxyConfigs").to_string(),
                 t!("network.proxyEmptyHint").to_string(),
             ));
-        } else {
+        } else if !self.tunnel_state.proxies().is_empty()
+            || !self.tunnel_state.proxy_groups().is_empty()
+        {
             for section in proxy_sections {
                 proxy_list = proxy_list.child(proxy_section(palette, section, self, cx));
             }
@@ -87,6 +98,12 @@ impl NyaTermApp {
             NetworkTab::Proxies => t!("network.proxyConfig").to_string(),
         };
         let has_connections = !self.connection_state.connections().is_empty();
+        let has_testable_proxies = self
+            .tunnel_state
+            .proxies()
+            .iter()
+            .any(|proxy| proxy.protocol != "proxycommand");
+        let testing_all_proxies = self.tunnel_state.is_testing_all_proxies();
 
         div()
             .flex()
@@ -180,7 +197,39 @@ impl NyaTermApp {
                                             self.connection_state
                                                 .network_tab_is(NetworkTab::Proxies),
                                             |this| {
-                                                this.child(network_create_button(
+                                                this.when(has_testable_proxies, |this| {
+                                                    this.child(
+                                                        NyaButton::new(
+                                                            "network-proxy-test-all",
+                                                            "",
+                                                        )
+                                                        .icon("icons/networktools.svg")
+                                                        .variant(NyaButtonVariant::Ghost)
+                                                        .compact()
+                                                        .loading(testing_all_proxies)
+                                                        .disabled(testing_all_proxies)
+                                                        .tooltip(t!("network.proxyTestAllLatency"))
+                                                        .on_click(cx.listener(|this, _, _, cx| {
+                                                            this.test_all_saved_proxies_latency(cx);
+                                                        })),
+                                                    )
+                                                })
+                                                .child(
+                                                    NyaButton::new(
+                                                        "network-proxy-subscription-new",
+                                                        t!("network.subscriptions"),
+                                                    )
+                                                    .icon("icons/settings/link.svg")
+                                                    .variant(NyaButtonVariant::Ghost)
+                                                    .compact()
+                                                    .tooltip(t!("network.addSubscription"))
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.open_proxy_subscription_dialog(
+                                                            None, false, window, cx,
+                                                        );
+                                                    })),
+                                                )
+                                                .child(network_create_button(
                                                     palette,
                                                     "network-proxy-new",
                                                     t!("network.newProxy").to_string(),
@@ -233,6 +282,17 @@ impl NyaTermApp {
             return div().into_any_element();
         };
         network_proxy_editor_content(palette, editor, self, cx).into_any_element()
+    }
+
+    pub(in crate::features) fn network_proxy_subscription_dialog_content(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let palette = self.theme_palette();
+        let Some(dialog) = self.tunnel_state.subscription_dialog().cloned() else {
+            return div().into_any_element();
+        };
+        network_proxy_subscription_dialog_content(palette, dialog, self, cx).into_any_element()
     }
 }
 

@@ -15,12 +15,12 @@ use nyaterm_core::models::networktools::NetworkToolsSettings;
 use nyaterm_core::{
     AiSettings, AssetMetadata, ConnectionType, CredentialCrypto, CredentialCryptoError, Group,
     KeywordHighlightConfig, KeywordHighlightImportResult, KeywordHighlightRule,
-    PortableSnapshotError, ProxyConfig, ProxyGroup, ProxyGroupsConfig, QuickCommand,
-    QuickCommandCategory, QuickCommandsConfig, SavedConnection, SessionsConfig,
-    TranslationSettings, TunnelConfig, TunnelGroup, TunnelGroupsConfig, ai_settings_has_secret,
-    merge_masked_ai_settings, merge_masked_translation_settings, migrate_legacy_ssh_agent_settings,
-    normalize_ai_settings, translation_settings_has_secret, uuid,
-    validate_ssh_agent_forwarding_config,
+    PortableSnapshotError, ProxyConfig, ProxyGroup, ProxyGroupsConfig, ProxySubscription,
+    ProxySubscriptionsConfig, QuickCommand, QuickCommandCategory, QuickCommandsConfig,
+    SavedConnection, SessionsConfig, TranslationSettings, TunnelConfig, TunnelGroup,
+    TunnelGroupsConfig, ai_settings_has_secret, merge_masked_ai_settings,
+    merge_masked_translation_settings, migrate_legacy_ssh_agent_settings, normalize_ai_settings,
+    translation_settings_has_secret, uuid, validate_ssh_agent_forwarding_config,
 };
 
 mod ai_history;
@@ -94,6 +94,7 @@ const SETTINGS_AI_HISTORY: &str = "settings/doc/ai-history";
 const SETTINGS_AI_AUDIT: &str = "settings/doc/ai-audit";
 const SETTINGS_TUNNEL_GROUPS: &str = "settings/doc/tunnel-groups";
 const SETTINGS_PROXY_GROUPS: &str = "settings/doc/proxy-groups";
+const SETTINGS_PROXY_SUBSCRIPTIONS: &str = "settings/doc/proxy-subscriptions";
 const SETTINGS_CLOUD_SYNC: &str = "settings/doc/cloud-sync";
 const SETTINGS_QUICK_COMMANDS: &str = "settings/doc/quick-command";
 const SETTINGS_CLOUD_SYNC_STATE: &str = "settings/doc/cloud-sync-state";
@@ -629,6 +630,22 @@ impl ConnectionStore {
                         .into(),
                 );
             }
+            if let Some(opts) = proxy.node_options.as_mut() {
+                if let Some(ciphertext) = opts
+                    .obfs_password
+                    .as_deref()
+                    .and_then(|value| value.strip_prefix(PROXY_SECRET_PREFIX))
+                {
+                    opts.obfs_password = Some(
+                        crypto
+                            .decrypt_secret(
+                                token.as_deref().ok_or(StorageError::MissingMasterKey)?,
+                                ciphertext,
+                            )?
+                            .into(),
+                    );
+                }
+            }
         }
         proxies.sort_by(|left, right| {
             left.group_id
@@ -654,12 +671,18 @@ impl ConnectionStore {
 
     pub fn replace_proxies(&self, proxies: &[ProxyConfig]) -> Result<(), StorageError> {
         let crypto = self.credential_crypto()?;
-        let token = if proxies.iter().any(|proxy| {
+        let needs_key = proxies.iter().any(|proxy| {
             proxy
                 .password
                 .as_ref()
                 .is_some_and(|password| !password.is_empty())
-        }) {
+                || proxy
+                    .node_options
+                    .as_ref()
+                    .and_then(|opts| opts.obfs_password.as_ref())
+                    .is_some_and(|password| !password.is_empty())
+        });
+        let token = if needs_key {
             Some(self.get_or_create_master_key_token(&crypto)?)
         } else {
             None
@@ -682,6 +705,24 @@ impl ConnectionStore {
                     .into(),
                 );
             }
+            if let Some(opts) = proxy.node_options.as_mut() {
+                if let Some(obfs_password) = opts
+                    .obfs_password
+                    .as_ref()
+                    .filter(|password| !password.is_empty())
+                {
+                    opts.obfs_password = Some(
+                        format!(
+                            "{PROXY_SECRET_PREFIX}{}",
+                            crypto.encrypt_secret(
+                                token.as_deref().ok_or(StorageError::MissingMasterKey)?,
+                                obfs_password.expose_secret()
+                            )?
+                        )
+                        .into(),
+                    );
+                }
+            }
         }
         let txn = self.db.begin_write()?;
         clear_prefix_in_txn(&txn, PROXIES_TABLE, PROXY_PREFIX)?;
@@ -701,6 +742,61 @@ impl ConnectionStore {
         self.save_settings_doc_value(
             SETTINGS_PROXY_GROUPS,
             &serde_json::json!({ "groups": groups }),
+        )
+    }
+
+    pub fn list_proxy_subscriptions(&self) -> Result<Vec<ProxySubscription>, StorageError> {
+        let value =
+            self.load_settings_doc_value(SETTINGS_PROXY_SUBSCRIPTIONS, serde_json::json!({}))?;
+        let mut subscriptions: Vec<ProxySubscription> =
+            serde_json::from_value::<ProxySubscriptionsConfig>(value)?.subscriptions;
+        let crypto = self.credential_crypto()?;
+        let token = self.load_master_key_token()?;
+        for subscription in &mut subscriptions {
+            if let Some(ciphertext) = subscription
+                .url
+                .expose_secret()
+                .strip_prefix(PROXY_SECRET_PREFIX)
+            {
+                subscription.url = crypto
+                    .decrypt_secret(
+                        token.as_deref().ok_or(StorageError::MissingMasterKey)?,
+                        ciphertext,
+                    )?
+                    .into();
+            }
+        }
+        subscriptions
+            .sort_by(|left, right| left.name.cmp(&right.name).then(left.id.cmp(&right.id)));
+        Ok(subscriptions)
+    }
+
+    pub fn replace_proxy_subscriptions(
+        &self,
+        subscriptions: &[ProxySubscription],
+    ) -> Result<(), StorageError> {
+        let crypto = self.credential_crypto()?;
+        let token = if subscriptions.iter().any(|sub| !sub.url.is_empty()) {
+            Some(self.get_or_create_master_key_token(&crypto)?)
+        } else {
+            None
+        };
+        let mut encrypted = subscriptions.to_vec();
+        for subscription in &mut encrypted {
+            if !subscription.url.is_empty() {
+                subscription.url = format!(
+                    "{PROXY_SECRET_PREFIX}{}",
+                    crypto.encrypt_secret(
+                        token.as_deref().ok_or(StorageError::MissingMasterKey)?,
+                        subscription.url.expose_secret(),
+                    )?
+                )
+                .into();
+            }
+        }
+        self.save_settings_doc_value(
+            SETTINGS_PROXY_SUBSCRIPTIONS,
+            &serde_json::json!({ "subscriptions": encrypted }),
         )
     }
 

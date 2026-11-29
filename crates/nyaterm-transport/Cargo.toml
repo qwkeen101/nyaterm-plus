@@ -33,6 +33,7 @@ time.workspace = true
 tokio.workspace = true
 tokio-util = { workspace = true, features = ["rt"] }
 tokio-socks.workspace = true
+reqwest = { workspace = true, features = ["blocking", "rustls"] }
 uuid.workspace = true
 zeroize.workspace = true
 zmodem2.workspace = true

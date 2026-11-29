@@ -1843,7 +1843,7 @@ fn load_proxy_config_with_context(
         .find(|proxy| proxy.id == proxy_id)
         .ok_or_else(|| format!("Proxy '{proxy_id}' was not found"))?;
     let protocol = match proxy.protocol.as_str() {
-        "http" | "proxycommand" => proxy.protocol,
+        "http" | "proxycommand" | "vless" | "hysteria2" | "trojan" => proxy.protocol,
         _ => "socks5".to_string(),
     };
     Ok(Some(SshProxyConfig {
@@ -1853,6 +1853,7 @@ fn load_proxy_config_with_context(
         command: proxy.command.filter(|value| !value.trim().is_empty()),
         username: proxy.username.filter(|value| !value.trim().is_empty()),
         password: proxy.password.filter(|value| !value.is_empty()),
+        node_options: proxy.node_options,
     }))
 }
 

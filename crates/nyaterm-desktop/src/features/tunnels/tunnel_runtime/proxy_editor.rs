@@ -1,6 +1,7 @@
 use rust_i18n::t;
 
 use gpui::{Context, Window};
+use nyaterm_core::proxy_nodes::{format_singbox_server_ports, parse_proxy_uri};
 use nyaterm_core::{ProxyConfig, uuid};
 use nyaterm_store::StoreDomain;
 
@@ -33,15 +34,21 @@ impl NyaTermApp {
             return;
         };
 
+        let opts = proxy.node_options.clone().unwrap_or_default();
+        let protocol = match proxy.protocol.as_str() {
+            "http" | "proxycommand" | "vless" | "hysteria2" | "trojan" => proxy.protocol,
+            _ => "socks5".to_string(),
+        };
+        let original_name = proxy.name.clone();
         self.connection_state
             .begin_network_proxy_edit(NetworkProxyEditorState {
                 id: proxy_id,
                 name: proxy.name,
-                protocol: match proxy.protocol.as_str() {
-                    "http" | "proxycommand" => proxy.protocol,
-                    _ => "socks5".to_string(),
-                },
-                host: if proxy.host.trim().is_empty() {
+                original_name,
+                protocol: protocol.clone(),
+                host: if proxy.host.trim().is_empty()
+                    && !matches!(protocol.as_str(), "vless" | "hysteria2" | "trojan")
+                {
                     "127.0.0.1".to_string()
                 } else {
                     proxy.host
@@ -57,6 +64,35 @@ impl NyaTermApp {
                 existing_password: proxy.password,
                 password_id: proxy.password_id,
                 group_id: proxy.group_id,
+                import_uri: nyaterm_core::SecretString::default(),
+                sni: opts.sni.unwrap_or_default(),
+                insecure: opts.insecure,
+                fingerprint: opts.fingerprint.unwrap_or_default(),
+                security: opts.security.unwrap_or_else(|| {
+                    if protocol == "vless" {
+                        "reality".to_string()
+                    } else {
+                        "tls".to_string()
+                    }
+                }),
+                flow: opts.flow.unwrap_or_default(),
+                transport: opts.transport.unwrap_or_else(|| "tcp".to_string()),
+                transport_path: opts.transport_path.unwrap_or_default(),
+                transport_host: opts.transport_host.unwrap_or_default(),
+                service_name: opts.service_name.unwrap_or_default(),
+                reality_public_key: opts.reality_public_key.unwrap_or_default(),
+                reality_short_id: opts.reality_short_id.unwrap_or_default(),
+                obfs_type: opts.obfs_type.unwrap_or_default(),
+                obfs_password: nyaterm_core::SecretString::default(),
+                existing_obfs_password: opts.obfs_password,
+                ports: opts.ports.unwrap_or_default(),
+                alpn: opts.alpn,
+                pin_sha256: opts.pin_sha256,
+                up_mbps: opts.up_mbps,
+                down_mbps: opts.down_mbps,
+                subscription_id: proxy.subscription_id,
+                subscription_node_key: proxy.subscription_node_key,
+                subscription_custom_name: proxy.subscription_custom_name,
                 focused_field: NetworkProxyEditorField::Name,
                 error: None,
             });
@@ -72,7 +108,7 @@ impl NyaTermApp {
                 } else {
                     t!("network.newProxy").to_string()
                 },
-                520.,
+                560.,
                 t!("common.save").to_string(),
                 |app, _, cx| app.network_proxy_editor_dialog_content(cx),
                 |app, completion, cx| app.save_network_proxy_editor(completion, cx),
@@ -104,6 +140,17 @@ impl NyaTermApp {
             "command" => NetworkProxyEditorField::Command,
             "username" => NetworkProxyEditorField::Username,
             "password" => NetworkProxyEditorField::Password,
+            "import_uri" => NetworkProxyEditorField::ImportUri,
+            "sni" => NetworkProxyEditorField::Sni,
+            "fingerprint" => NetworkProxyEditorField::Fingerprint,
+            "flow" => NetworkProxyEditorField::Flow,
+            "transport_path" => NetworkProxyEditorField::TransportPath,
+            "transport_host" => NetworkProxyEditorField::TransportHost,
+            "service_name" => NetworkProxyEditorField::ServiceName,
+            "reality_public_key" => NetworkProxyEditorField::RealityPublicKey,
+            "reality_short_id" => NetworkProxyEditorField::RealityShortId,
+            "obfs_password" => NetworkProxyEditorField::ObfsPassword,
+            "ports" => NetworkProxyEditorField::Ports,
             _ => return,
         };
         if self
@@ -114,16 +161,82 @@ impl NyaTermApp {
         }
     }
 
+    pub(in crate::features) fn parse_network_proxy_editor_uri(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = self.connection_state.active_network_proxy_editor() else {
+            return;
+        };
+        let raw = editor.import_uri.expose_secret().trim().to_string();
+        match parse_proxy_uri(&raw) {
+            Ok(node) => {
+                if self.connection_state.apply_parsed_network_proxy_node(&node) {
+                    // Drop cached box states so every field re-seeds from parsed values.
+                    self.forget_text_inputs("network.proxy-editor.");
+                    self.shell
+                        .set_status(format!("parsed {} node '{}'", node.protocol, node.name));
+                }
+            }
+            Err(error) => {
+                self.set_network_proxy_editor_error(error.to_string(), cx);
+                return;
+            }
+        }
+        cx.notify();
+    }
+
     pub(in crate::features) fn set_network_proxy_protocol(
         &mut self,
         protocol: &str,
         cx: &mut Context<Self>,
     ) {
         if let Some(protocol) = self.connection_state.set_network_proxy_protocol(protocol) {
+            // Re-seed port/host defaults if switching into or out of VLESS/Hysteria2.
+            self.forget_text_inputs("network.proxy-editor.host");
+            self.forget_text_inputs("network.proxy-editor.port");
             self.shell
                 .set_status(format!("proxy protocol set to {protocol}"));
         }
         cx.notify();
+    }
+
+    pub(in crate::features) fn set_network_proxy_security(
+        &mut self,
+        security: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connection_state.set_network_proxy_security(security) {
+            self.forget_text_inputs("network.proxy-editor.fingerprint");
+            cx.notify();
+        }
+    }
+
+    pub(in crate::features) fn set_network_proxy_transport(
+        &mut self,
+        transport: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connection_state.set_network_proxy_transport(transport) {
+            cx.notify();
+        }
+    }
+
+    pub(in crate::features) fn set_network_proxy_obfs_type(
+        &mut self,
+        obfs_type: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if self.connection_state.set_network_proxy_obfs_type(obfs_type) {
+            cx.notify();
+        }
+    }
+
+    pub(in crate::features) fn toggle_network_proxy_insecure(&mut self, cx: &mut Context<Self>) {
+        if self
+            .connection_state
+            .toggle_network_proxy_insecure()
+            .is_some()
+        {
+            cx.notify();
+        }
     }
 
     pub(in crate::features) fn set_network_proxy_group(
@@ -190,24 +303,80 @@ impl NyaTermApp {
             };
             port
         };
-        let username = if editor.username.trim().is_empty() {
+        let username = if editor.is_singbox_node() || editor.username.trim().is_empty() {
             None
         } else {
             Some(editor.username.trim().to_string())
         };
         let password = if editor.password.is_empty() {
-            editor.existing_password
+            editor.existing_password.clone()
         } else {
-            Some(editor.password)
+            Some(editor.password.clone())
         };
+        if editor.is_vless() && password.as_ref().is_none_or(|value| value.is_empty()) {
+            self.set_network_proxy_editor_error("VLESS UUID is required", cx);
+            return false;
+        }
+        if editor.is_hysteria2() && password.as_ref().is_none_or(|value| value.is_empty()) {
+            self.set_network_proxy_editor_error("Hysteria2 password is required", cx);
+            return false;
+        }
+        if editor.is_trojan() && password.as_ref().is_none_or(|value| value.is_empty()) {
+            self.set_network_proxy_editor_error("Trojan password is required", cx);
+            return false;
+        }
+        let node_options = editor.build_node_options();
+        if (editor.is_vless() || editor.is_trojan()) && editor.security == "reality" {
+            let has_pbk = node_options
+                .as_ref()
+                .and_then(|opts| opts.reality_public_key.as_deref())
+                .is_some_and(|v| !v.is_empty());
+            if !has_pbk {
+                self.set_network_proxy_editor_error(
+                    "Reality security requires a Public Key (pbk)",
+                    cx,
+                );
+                return false;
+            }
+        }
+        if editor.is_hysteria2() {
+            if let Some(opts) = node_options.as_ref() {
+                if opts.obfs_type.as_deref().is_some_and(|v| !v.is_empty())
+                    && opts
+                        .obfs_password
+                        .as_ref()
+                        .is_none_or(|value| value.is_empty())
+                {
+                    self.set_network_proxy_editor_error(
+                        "Hysteria2 obfs password is required when obfuscation is enabled",
+                        cx,
+                    );
+                    return false;
+                }
+                if let Some(ports_str) = opts.ports.as_deref() {
+                    if let Err(error) = format_singbox_server_ports(ports_str) {
+                        self.set_network_proxy_editor_error(error.to_string(), cx);
+                        return false;
+                    }
+                }
+            }
+        }
         let password_id = if password.is_some() {
             None
         } else {
-            editor.password_id
+            editor.password_id.clone()
         };
         let group_id = editor
             .group_id
+            .clone()
             .filter(|id| self.tunnel_state.has_proxy_group(id));
+
+        let subscription_custom_name = if editor.subscription_id.is_some() {
+            let renamed = !editor.original_name.is_empty() && name != editor.original_name;
+            Some(editor.subscription_custom_name.unwrap_or(false) || renamed)
+        } else {
+            None
+        };
 
         let id = editor.id.clone().unwrap_or_else(uuid);
         let proxy = ProxyConfig {
@@ -221,6 +390,10 @@ impl NyaTermApp {
             password,
             password_id,
             group_id,
+            node_options,
+            subscription_id: editor.subscription_id,
+            subscription_node_key: editor.subscription_node_key,
+            subscription_custom_name,
         };
         let next_proxies = self.tunnel_state.proxies_with_upsert(proxy);
 

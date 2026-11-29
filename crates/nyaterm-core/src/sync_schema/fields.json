@@ -136,7 +136,11 @@
       "username": "portable:endpoint",
       "password": "secret",
       "password_id": "portable:endpoint",
-      "group_id": "portable:group_id"
+      "group_id": "portable:group_id",
+      "node_options": "local",
+      "subscription_id": "local",
+      "subscription_node_key": "local",
+      "subscription_custom_name": "local"
     }
   },
   "TunnelConfig": {

@@ -103,6 +103,7 @@ impl NyaTermApp {
             tunnel_groups,
             proxies,
             proxy_groups,
+            proxy_subscriptions,
             quick_commands,
             quick_command_categories,
             command_history,
@@ -530,6 +531,7 @@ impl NyaTermApp {
                 tunnel_groups,
                 proxies,
                 proxy_groups,
+                proxy_subscriptions,
             )),
             #[cfg(test)]
             _test_config_dir: None,

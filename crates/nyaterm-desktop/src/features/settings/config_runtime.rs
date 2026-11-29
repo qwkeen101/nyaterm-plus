@@ -633,6 +633,7 @@ impl NyaTermApp {
             snapshot.tunnel_groups,
             snapshot.proxies,
             snapshot.proxy_groups,
+            snapshot.proxy_subscriptions,
         );
         self.commands.replace_loaded(
             snapshot.quick_commands,
@@ -735,6 +736,7 @@ impl NyaTermApp {
                 snapshot.tunnel_groups.clone(),
                 snapshot.proxies.clone(),
                 snapshot.proxy_groups.clone(),
+                snapshot.proxy_subscriptions.clone(),
             );
         }
         if matches!(

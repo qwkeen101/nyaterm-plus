@@ -7,6 +7,7 @@ use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, RenderOnce,
     SharedString, Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    relative,
 };
 use gpui_kit::component::{
     Disableable, IndexPath, Sizable,
@@ -441,13 +442,15 @@ impl NyaSelectItem {
         let subtitle = self.subtitle.clone()?;
         Some(
             div()
+                .w_full()
+                .min_w_0()
                 .flex()
                 .items_center()
                 .gap_2()
-                .min_w_0()
                 .overflow_hidden()
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
@@ -456,10 +459,12 @@ impl NyaSelectItem {
                 )
                 .child(
                     div()
+                        .max_w(relative(0.4))
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
+                        .text_xs()
                         .opacity(0.65)
                         .child(subtitle),
                 )
@@ -486,9 +491,12 @@ impl gpui_kit::component::select::SelectItem for NyaSelectItem {
 
     fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
         div()
+            .w_full()
+            .min_w_0()
             .flex()
             .items_center()
-            .gap_3()
+            .justify_between()
+            .gap_2()
             .child(
                 div()
                     .flex_1()
@@ -504,10 +512,12 @@ impl gpui_kit::component::select::SelectItem for NyaSelectItem {
             .when_some(self.subtitle.clone(), |this, subtitle| {
                 this.child(
                     div()
+                        .max_w(relative(0.4))
                         .min_w_0()
                         .overflow_hidden()
                         .whitespace_nowrap()
                         .text_ellipsis()
+                        .text_xs()
                         .opacity(0.65)
                         .child(subtitle),
                 )
