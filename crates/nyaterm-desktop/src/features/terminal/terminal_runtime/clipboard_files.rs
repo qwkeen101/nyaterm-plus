@@ -3,9 +3,37 @@ use crate::models::{
     TransferJobEvent, TransferJobKind, TransferJobOutput, TransferJobResult, TransferJobState,
     TransferJobStatus,
 };
-use gpui::{Context, Image};
+use gpui::{Context, Image, ImageFormat};
 use nyaterm_files::file_browser::FileBrowserService;
 use nyaterm_files::sftp::SftpTransferControl;
+use std::borrow::Cow;
+use std::io::Cursor;
+
+/// File extension used for a pasted clipboard image.
+///
+/// The Windows clipboard hands us BMP, but Claude Code and most other CLI/chat
+/// tools only recognise png/jpeg/gif/webp paths as images, so BMP is re-encoded
+/// as PNG (see [`clipboard_image_file_bytes`]).
+fn clipboard_image_extension(format: ImageFormat) -> &'static str {
+    match format {
+        ImageFormat::Bmp => "png",
+        other => other.extension(),
+    }
+}
+
+/// Bytes written to the pasted image file, matching [`clipboard_image_extension`].
+fn clipboard_image_file_bytes(source: &Image) -> Result<Cow<'_, [u8]>, String> {
+    if !matches!(source.format, ImageFormat::Bmp) {
+        return Ok(Cow::Borrowed(&source.bytes));
+    }
+    let decoded = image::load_from_memory_with_format(&source.bytes, image::ImageFormat::Bmp)
+        .map_err(|_| "cannot decode clipboard image".to_string())?;
+    let mut png = Cursor::new(Vec::new());
+    decoded
+        .write_to(&mut png, image::ImageFormat::Png)
+        .map_err(|_| "cannot encode clipboard image".to_string())?;
+    Ok(Cow::Owned(png.into_inner()))
+}
 
 impl NyaTermApp {
     pub(super) fn paste_clipboard_image(&mut self, image: Image, cx: &mut Context<Self>) {
@@ -25,7 +53,7 @@ impl NyaTermApp {
         let name = format!(
             "nyaterm-clipboard-{}.{}",
             nyaterm_core::uuid(),
-            image.format.extension()
+            clipboard_image_extension(image.format)
         );
         let local_path = std::env::temp_dir().join(&name);
         let control = SftpTransferControl::new();
@@ -60,7 +88,8 @@ impl NyaTermApp {
                 if image.bytes.len() > 32 * 1024 * 1024 {
                     return Err("clipboard image is too large".to_string());
                 }
-                std::fs::write(&local_path, &image.bytes)
+                let bytes = clipboard_image_file_bytes(&image)?;
+                std::fs::write(&local_path, &bytes)
                     .map_err(|_| "cannot write clipboard image")?;
                 if let FileBrowserService::Remote(service) = service {
                     let result = (|| {
@@ -145,5 +174,35 @@ impl NyaTermApp {
             rust_i18n::t!("terminal.clipboardImageFailed").to_string(),
             cx,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use gpui::{Image, ImageFormat};
+
+    use super::{clipboard_image_extension, clipboard_image_file_bytes};
+
+    #[test]
+    fn bmp_clipboard_images_are_reencoded_as_png() {
+        let mut bmp = Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(2, 2)
+            .write_to(&mut bmp, image::ImageFormat::Bmp)
+            .unwrap();
+        let source = Image::from_bytes(ImageFormat::Bmp, bmp.into_inner());
+
+        assert_eq!(clipboard_image_extension(source.format), "png");
+        let bytes = clipboard_image_file_bytes(&source).unwrap();
+        assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
+
+    #[test]
+    fn png_clipboard_images_are_written_unchanged() {
+        let source = Image::from_bytes(ImageFormat::Png, vec![1, 2, 3]);
+
+        assert_eq!(clipboard_image_extension(source.format), "png");
+        assert_eq!(&*clipboard_image_file_bytes(&source).unwrap(), &[1, 2, 3]);
     }
 }
