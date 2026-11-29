@@ -95,6 +95,20 @@ pub(super) fn mouse_report_allowed_by_alt(
     !require_alt || alt_pressed || (!press && !motion && button_captured)
 }
 
+/// The Alt gate protects local selection and scrollback. The alternate screen
+/// has no scrollback, so a wheel there can only mean the application; gating it
+/// would leave the wheel doing nothing at all.
+pub(super) fn mouse_wheel_bypasses_alt_gate(button: u8, alternate_screen: bool) -> bool {
+    alternate_screen && (64..=67).contains(&button)
+}
+
+/// While reports require Alt, Alt only means "hand this to the application".
+/// Encoding it as well would turn every gated wheel or click into a Meta
+/// variant the application treats differently (Claude Code ignores Meta+wheel).
+pub(super) fn mouse_report_encodes_alt(require_alt: bool, alt_pressed: bool) -> bool {
+    alt_pressed && !require_alt
+}
+
 #[derive(Clone, Copy)]
 pub(in crate::features) struct TerminalMouseReportRequest<'a> {
     pub session_id: &'a str,
@@ -829,10 +843,14 @@ impl NyaTermApp {
             motion,
             modifiers,
         } = report;
-        if self.terminal.local_mode.is_active_for(Some(session_id))
-            || session_id.is_empty()
-            || !mouse_report_allowed_by_alt(
-                self.settings.summary().interaction_mouse_events_require_alt,
+        if self.terminal.local_mode.is_active_for(Some(session_id)) || session_id.is_empty() {
+            return MouseReportWriteResult::NotHandled;
+        }
+        let require_alt = self.settings.summary().interaction_mouse_events_require_alt;
+        let protocol = self.terminal_protocol_state_for_session(session_id);
+        if !mouse_wheel_bypasses_alt_gate(button, protocol.alternate_screen)
+            && !mouse_report_allowed_by_alt(
+                require_alt,
                 modifiers.alt,
                 press,
                 motion,
@@ -842,7 +860,6 @@ impl NyaTermApp {
             return MouseReportWriteResult::NotHandled;
         }
         let disconnected = self.session.is_disconnected(session_id);
-        let protocol = self.terminal_protocol_state_for_session(session_id);
         if !protocol.mouse_reporting {
             return MouseReportWriteResult::NotHandled;
         }
@@ -862,7 +879,7 @@ impl NyaTermApp {
             press,
             motion,
             modifiers.shift,
-            modifiers.alt,
+            mouse_report_encodes_alt(require_alt, modifiers.alt),
             modifiers.control || modifiers.platform,
         );
         if bytes.is_empty() {

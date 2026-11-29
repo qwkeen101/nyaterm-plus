@@ -1,6 +1,7 @@
 use super::{
     TERMINAL_INPUT_LATENCY_WINDOW, TERMINAL_USER_SCROLL_ACTIVE_WINDOW,
     lost_mouse_report_release_button, mouse_report_allowed_by_alt,
+    mouse_report_encodes_alt, mouse_wheel_bypasses_alt_gate,
     terminal_cursor_position_changed, terminal_cursor_visible_for_display_offset,
     terminal_input_latency_active, terminal_key_bytes_for_mode_and_settings,
     terminal_live_action_link_enrichment_allowed, terminal_mouse_report_button,
@@ -108,6 +109,26 @@ fn alt_mouse_gate_allows_captured_release_after_alt_is_released() {
     assert!(mouse_report_allowed_by_alt(
         false, false, true, false, false
     ));
+}
+
+#[test]
+fn alternate_screen_wheel_reaches_the_application_without_alt() {
+    for wheel in 64..=67 {
+        assert!(mouse_wheel_bypasses_alt_gate(wheel, true), "{wheel}");
+        // The primary screen keeps local scrollback behind the gate.
+        assert!(!mouse_wheel_bypasses_alt_gate(wheel, false), "{wheel}");
+    }
+    for button in [0, 1, 2, 3, 35] {
+        assert!(!mouse_wheel_bypasses_alt_gate(button, true), "{button}");
+    }
+}
+
+#[test]
+fn alt_used_as_the_mouse_gate_is_not_encoded_as_a_modifier() {
+    assert!(!mouse_report_encodes_alt(true, true));
+    assert!(!mouse_report_encodes_alt(true, false));
+    assert!(mouse_report_encodes_alt(false, true));
+    assert!(!mouse_report_encodes_alt(false, false));
 }
 
 #[test]
