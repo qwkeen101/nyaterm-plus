@@ -181,7 +181,7 @@
     "minimizeToTray": "關閉時最小化到系統匣",
     "lock": "鎖定介面",
     "update": "檢查更新",
-    "quit": "結束 NyaTerm",
+    "quit": "結束 NyaTerm Plus",
     "unavailable": "暫時無法隱藏至系統匣，視窗已正常最小化。",
     "hide": "隱藏到系統匣",
     "activeSessions": "使用中的工作階段 (%{count})",

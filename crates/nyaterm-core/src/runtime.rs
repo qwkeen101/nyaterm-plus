@@ -315,14 +315,17 @@ mod tests {
             AppFlavor::Preview,
             false,
         );
-        assert_eq!(stable.config_dir(), home.join(".nyaterm"));
-        assert_eq!(preview.config_dir(), home.join(".nyaterm-preview"));
-        assert_eq!(stable.cache_dir(), Path::new("cache/nyaterm"));
-        assert_eq!(preview.cache_dir(), Path::new("cache/nyaterm-preview"));
+        assert_eq!(stable.config_dir(), home.join(".nyaterm-plus"));
+        assert_eq!(preview.config_dir(), home.join(".nyaterm-plus-preview"));
+        assert_eq!(stable.cache_dir(), Path::new("cache/nyaterm-plus"));
+        assert_eq!(preview.cache_dir(), Path::new("cache/nyaterm-plus-preview"));
         assert_ne!(stable.data_dir(), preview.data_dir());
         assert_ne!(stable.log_dir(), preview.log_dir());
-        assert_eq!(stable.crash_dir(), home.join(".nyaterm/crashes"));
-        assert_eq!(preview.crash_dir(), home.join(".nyaterm-preview/crashes"));
+        assert_eq!(stable.crash_dir(), home.join(".nyaterm-plus/crashes"));
+        assert_eq!(
+            preview.crash_dir(),
+            home.join(".nyaterm-plus-preview/crashes")
+        );
         assert_ne!(
             stable.config_dir().join(".instance/owner.lock"),
             preview.config_dir().join(".instance/owner.lock")
@@ -378,7 +381,7 @@ mod tests {
         let expected = if option_env!("NYATERM_LINUX_COMPAT") == Some("glibc231") {
             [".nyaterm-compat", ".nyaterm-compat-preview"]
         } else {
-            [".nyaterm", ".nyaterm-preview"]
+            [".nyaterm-plus", ".nyaterm-plus-preview"]
         };
         for (flavor, name) in [AppFlavor::Stable, AppFlavor::Preview]
             .into_iter()
@@ -424,9 +427,9 @@ mod tests {
         assert_eq!(runtime.data_dir(), custom);
         assert!(runtime.data_dir_custom());
         assert_eq!(runtime.config_dir(), custom);
-        assert_eq!(runtime.log_dir(), home.join(".nyaterm/logs"));
-        assert_eq!(runtime.crash_dir(), home.join(".nyaterm/crashes"));
-        assert_eq!(runtime.instance_dir(), home.join(".nyaterm/.instance"));
+        assert_eq!(runtime.log_dir(), home.join(".nyaterm-plus/logs"));
+        assert_eq!(runtime.crash_dir(), home.join(".nyaterm-plus/crashes"));
+        assert_eq!(runtime.instance_dir(), home.join(".nyaterm-plus/.instance"));
         assert!(!runtime.instance_dir().starts_with(&custom));
     }
 
@@ -437,9 +440,9 @@ mod tests {
         assert!(!runtime.data_dir_custom());
         assert_eq!(
             runtime.instance_dir(),
-            Path::new("home/.nyaterm").join(".instance")
+            Path::new("home/.nyaterm-plus").join(".instance")
         );
-        assert_eq!(runtime.log_dir(), Path::new("home/.nyaterm/logs"));
+        assert_eq!(runtime.log_dir(), Path::new("home/.nyaterm-plus/logs"));
     }
 
     #[test]

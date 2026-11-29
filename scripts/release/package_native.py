@@ -35,7 +35,7 @@ WORK_DIR = ROOT_DIR / "target" / "native-package"
 RESOURCE_DIR = ROOT_DIR / "crates" / "nyaterm-app" / "resources"
 ICON_DIR = RESOURCE_DIR / "icons"
 LICENSE_PATH = ROOT_DIR / "LICENSE"
-APP_NAME = "NyaTerm"
+APP_NAME = "NyaTermPlus"
 APP_BIN = "nyaterm"
 # Only MCP is part of the base application; native protocol helpers ship as components.
 HELPER_BINS = tuple(Path(name).stem for name in windows_portable.LAYOUT["helper_files"])
@@ -103,9 +103,9 @@ class PackageIdentity:
         return f"{self.desktop_id}.desktop"
 
 
-STABLE_IDENTITY = PackageIdentity("NyaTerm", "com.kang.nyaterm", "NyaTerm", "nyaterm")
+STABLE_IDENTITY = PackageIdentity("NyaTerm Plus", "com.kang.nyaterm.plus", "NyaTermPlus", "nyaterm-plus")
 PREVIEW_IDENTITY = PackageIdentity(
-    "NyaTerm Preview", "com.kang.nyaterm.preview", "NyaTermPreview", "nyaterm-preview"
+    "NyaTerm Plus Preview", "com.kang.nyaterm.plus.preview", "NyaTermPlusPreview", "nyaterm-plus-preview"
 )
 
 # SemVer 2.0: prerelease numeric identifiers cannot have leading zeroes.
@@ -473,8 +473,8 @@ def create_windows_packages(
     output = DIST_DIR / f"{APP_NAME}_{artifact_version}_{info.label}-setup.exe"
     script = WORK_DIR / "nyaterm-installer.nsi"
     protocol_command = r'$\"$INSTDIR\NyaTerm.exe$\" $\"%1$\"'
-    document_id = ("NyaTerm.SpiceConnection" if identity == STABLE_IDENTITY
-                   else "NyaTerm.Preview.SpiceConnection")
+    document_id = ("NyaTermPlus.SpiceConnection" if identity == STABLE_IDENTITY
+                   else "NyaTermPlus.Preview.SpiceConnection")
     document_install = "\n".join(
         f'WriteRegStr HKCU "Software\\Classes\\{key}" "{name}" "{value}"'
         for key, name, value in (

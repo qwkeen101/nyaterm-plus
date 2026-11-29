@@ -104,7 +104,7 @@ fn command(executable: &Path) -> String {
     format!("\"{}\" \"%1\"", executable.display())
 }
 fn register(root: HKEY, scheme: &str, executable: &Path) -> std::io::Result<()> {
-    set(root, scheme, "", "URL:NyaTerm Protocol")?;
+    set(root, scheme, "", "URL:NyaTerm Plus Protocol")?;
     set(root, scheme, "URL Protocol", "")?;
     set(
         root,
@@ -149,9 +149,9 @@ pub(crate) fn run_if_requested() -> Option<anyhow::Result<()>> {
         let schemes: &[&str] = if nyaterm_core::app_identity::AppFlavor::current()
             == nyaterm_core::app_identity::AppFlavor::Stable
         {
-            &["nyaterm", "ssh", "mosh", "telnet"]
+            &["nyaterm-plus"]
         } else {
-            &["nyaterm-preview"]
+            &["nyaterm-plus-preview"]
         };
         for scheme in schemes {
             if install {
@@ -160,10 +160,10 @@ pub(crate) fn run_if_requested() -> Option<anyhow::Result<()>> {
                 unregister(root.0, scheme, &executable)?;
             }
         }
-        let document = if schemes[0] == "nyaterm" {
-            "NyaTerm.SpiceConnection"
+        let document = if schemes[0] == "nyaterm-plus" {
+            "NyaTermPlus.SpiceConnection"
         } else {
-            "NyaTerm.Preview.SpiceConnection"
+            "NyaTermPlus.Preview.SpiceConnection"
         };
         if install {
             register_document(root.0, document, &executable)?;

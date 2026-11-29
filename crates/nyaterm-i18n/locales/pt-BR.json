@@ -181,7 +181,7 @@
     "minimizeToTray": "Minimizar para a bandeja ao fechar",
     "lock": "Bloquear tela",
     "update": "Verificar atualizações",
-    "quit": "Sair do NyaTerm",
+    "quit": "Sair do NyaTerm Plus",
     "unavailable": "Não foi possível esconder-se na bandeja neste momento. A janela foi minimizada normalmente.",
     "hide": "Ocultar na bandeja",
     "activeSessions": "Sessões ativas (%{count})",

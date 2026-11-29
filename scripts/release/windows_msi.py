@@ -12,7 +12,7 @@ from pathlib import Path
 
 
 WIX_VERSION = "6.0.2"
-UPGRADE_CODE = "F4B0DCC1-48C8-53C7-A0CF-7F36C5F1B27F"
+UPGRADE_CODE = "E8E43A96-0F19-5C78-B0F5-15366B369191"
 # This namespace and the relative installed paths are component identity contracts.
 IDENTITY_NAMESPACE = uuid.UUID(UPGRADE_CODE)
 WIX_NAMESPACE = "http://wixtoolset.org/schemas/v4/wxs"
@@ -49,29 +49,29 @@ def write_source(staging: Path, output: Path, version: str, architecture: str) -
 
     root = ET.Element(f"{{{WIX_NAMESPACE}}}Wix")
     package = element(
-        root, "Package", Name="NyaTerm", Manufacturer="kang", Version=version,
+        root, "Package", Name="NyaTerm Plus", Manufacturer="kang", Version=version,
         ProductCode=product_code(version, architecture), UpgradeCode=UPGRADE_CODE,
         Scope="perMachine", Language="1033", InstallerVersion="500", Compressed="yes",
     )
     element(package, "MajorUpgrade", Schedule="afterInstallInitialize",
             AllowDowngrades="no", AllowSameVersionUpgrades="no",
-            DowngradeErrorMessage="The same or a newer version of NyaTerm is already installed.")
+            DowngradeErrorMessage="The same or a newer version of NyaTerm Plus is already installed.")
     upgrade = element(package, "Upgrade", Id=UPGRADE_CODE)
     element(upgrade, "UpgradeVersion", Minimum=version, Maximum=version,
             IncludeMinimum="yes", IncludeMaximum="yes", OnlyDetect="yes",
             Property="NYATERM_SAME_VERSION_DETECTED")
     element(package, "Launch", Condition="Installed OR NOT NYATERM_SAME_VERSION_DETECTED",
-            Message="This version of NyaTerm is already installed.")
+            Message="This version of NyaTerm Plus is already installed.")
     element(package, "MediaTemplate", EmbedCab="yes")
     element(package, "Icon", Id="NyaTermIcon", SourceFile=str((staging / "icon.ico").resolve()))
     element(package, "Property", Id="ARPPRODUCTICON", Value="NyaTermIcon")
     element(package, "Property", Id="ARPNOMODIFY", Value="1")
     program_files = element(package, "StandardDirectory", Id="ProgramFiles64Folder")
-    install_dir = element(program_files, "Directory", Id="INSTALLDIR", Name="NyaTerm")
+    install_dir = element(program_files, "Directory", Id="INSTALLDIR", Name="NyaTerm Plus")
     menu = element(package, "StandardDirectory", Id="ProgramMenuFolder")
-    element(menu, "Directory", Id="ApplicationProgramsFolder", Name="NyaTerm")
+    element(menu, "Directory", Id="ApplicationProgramsFolder", Name="NyaTerm Plus")
     element(package, "StandardDirectory", Id="DesktopFolder")
-    feature = element(package, "Feature", Id="Application", Title="NyaTerm", Level="1")
+    feature = element(package, "Feature", Id="Application", Title="NyaTerm Plus", Level="1")
     directories = {Path("."): install_dir}
     for source in sorted(staging.rglob("*")):
         if not source.is_file():
@@ -98,7 +98,7 @@ def write_source(staging: Path, output: Path, version: str, architecture: str) -
             for shortcut_id, directory in (("StartMenuShortcut", "ApplicationProgramsFolder"),
                                             ("DesktopShortcut", "DesktopFolder")):
                 element(component, "Shortcut", Id=shortcut_id, Directory=directory,
-                        Name="NyaTerm", Target=f"[#{file_id}]", WorkingDirectory="INSTALLDIR",
+                        Name="NyaTerm Plus", Target=f"[#{file_id}]", WorkingDirectory="INSTALLDIR",
                         Icon="NyaTermIcon")
             element(component, "RemoveFolder", Id="RemoveStartMenuFolder",
                     Directory="ApplicationProgramsFolder", On="uninstall")

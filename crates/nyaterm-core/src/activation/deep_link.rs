@@ -316,8 +316,9 @@ pub fn parse_deep_link(text: &str) -> Result<ActivationAction, ActivationParseEr
         }
         "ssh" => parse_ssh_url(text, &url),
         "telnet" => parse_telnet_url(text, &url),
-        "nyaterm" => parse_nyaterm_url(&url),
-        "nyaterm-preview" => parse_nyaterm_url(&url),
+        "nyaterm" | "nyaterm-preview" | "nyaterm-plus" | "nyaterm-plus-preview" => {
+            parse_nyaterm_url(&url)
+        }
         _ => Err(ActivationParseError::UnsupportedScheme),
     }
 }
