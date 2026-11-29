@@ -6,6 +6,8 @@ use russh::{ChannelMsg, client};
 
 use super::{SshClientHandler, SshShellHandle};
 
+pub(super) mod claude_code;
+
 const READY_MARKER_PREFIX: &str = "7777;NyaTermReady:";
 const SHELL_MARKER_PREFIX: &str = "7777;NyaTermShell:";
 const COMMAND_MARKER_PREFIX: &str = "7777;NyaTermCommand:";
@@ -575,11 +577,12 @@ pub(super) fn prepare_shell_integration(
         ShellIntegrationMode::Full => persistent_script(shell)?,
         ShellIntegrationMode::CwdOnly => cwd_only_script(shell)?,
     };
+    let payload = claude_code::with_cwd_bridge(shell, payload);
     Some(PreparedSshShellIntegration::new(
         shell,
         mode,
         ready_marker,
-        bind_file_context(shell, payload),
+        bind_file_context(shell, &payload),
     ))
 }
 
@@ -749,7 +752,7 @@ fn sh_single_quote(value: &str) -> String {
 }
 
 fn remote_install_command(shell: ShellKind) -> Option<String> {
-    let script = persistent_script(shell)?;
+    let script = claude_code::with_cwd_bridge(shell, persistent_script(shell)?);
     let block = rc_managed_block(shell)?;
     let script_path = persistent_script_path(shell)?;
     let rc_path = rc_file_path(shell)?;
