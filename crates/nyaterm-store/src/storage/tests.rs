@@ -794,6 +794,7 @@ fn round_trips_sessions_in_redb_compatible_tables() {
                 ai_execution_profile: AiExecutionProfile::Auto,
                 x11_forwarding: false,
                 auth_agent_endpoint: None,
+                auth_agent_policy: Default::default(),
                 agent_forwarding_config: None,
                 legacy_agent_forwarding: None,
                 encoding: String::new(),
@@ -971,6 +972,7 @@ fn exports_and_imports_portable_snapshot() {
                     ai_execution_profile: AiExecutionProfile::Auto,
                     x11_forwarding: true,
                     auth_agent_endpoint: None,
+                    auth_agent_policy: Default::default(),
                     agent_forwarding_config: None,
                     legacy_agent_forwarding: None,
                     encoding: String::new(),
@@ -2573,6 +2575,7 @@ fn load_sessions_decrypts_legacy_connection_password_record() {
             ai_execution_profile: AiExecutionProfile::Auto,
             x11_forwarding: false,
             auth_agent_endpoint: None,
+            auth_agent_policy: Default::default(),
             agent_forwarding_config: None,
             legacy_agent_forwarding: None,
             encoding: String::new(),
@@ -7021,6 +7024,7 @@ fn sync_snapshot_strips_device_local_ssh_agent_settings() {
                 ai_execution_profile: AiExecutionProfile::Auto,
                 x11_forwarding: false,
                 auth_agent_endpoint: None,
+                auth_agent_policy: Default::default(),
                 agent_forwarding_config: None,
                 legacy_agent_forwarding: None,
                 encoding: String::new(),
@@ -7732,6 +7736,7 @@ fn ssh_connection_for_asset(id: &str) -> SavedConnection {
             ai_execution_profile: AiExecutionProfile::Auto,
             x11_forwarding: false,
             auth_agent_endpoint: None,
+            auth_agent_policy: Default::default(),
             agent_forwarding_config: None,
             legacy_agent_forwarding: None,
             encoding: String::new(),
@@ -10167,8 +10172,14 @@ fn acp_profiles_encrypt_environment_and_preserve_backup_sync_and_future_fields()
         name: "AUTH_TOKEN".into(),
         value: "acp-secret-fixture".into(),
     });
+    let mut profiles = vec![profile.clone()];
+    for strategy in ["gemini", "opencode", "custom_acp"] {
+        let mut generic = ExternalAgentProfile::new(format!("fixture-{strategy}"), strategy);
+        generic.environment = profile.environment.clone();
+        profiles.push(generic);
+    }
     let settings = AiSettings {
-        external_agents: Some(vec![profile]),
+        external_agents: Some(profiles),
         ..Default::default()
     };
     let saved = store.save_ai_settings(settings).unwrap();
@@ -10403,4 +10414,223 @@ fn mosh_connections_preserve_extensions_credentials_and_native_backup_compatibil
     ConnectionStore::export_config_database(&source_dir, None, &backup_path).unwrap();
     ConnectionStore::import_config_database(&restored_dir, None, &backup_path).unwrap();
     assert_mosh(&ConnectionStore::open(&restored_dir).unwrap());
+}
+
+#[test]
+fn mcp_client_preferences_round_trip_and_preserve_future_settings() {
+    use nyaterm_core::ai::mcp_client::McpClient;
+    let dir = unique_temp_dir("mcp-client-preferences");
+    let store = ConnectionStore::open(&dir).unwrap();
+    let mut settings = store.load_ai_settings().unwrap();
+    assert_eq!(settings.external_mcp.stdio_client, McpClient::Codex);
+    assert_eq!(settings.external_mcp.http_client, McpClient::Codex);
+    settings.external_mcp.stdio_client = McpClient::VsCode;
+    settings.external_mcp.http_client = McpClient::Unknown("future-client".into());
+    settings
+        .external_mcp
+        .extra
+        .insert("future".into(), serde_json::json!({"keep":true}));
+    let saved = store.save_ai_settings(settings).unwrap();
+    assert_eq!(
+        store.load_ai_settings().unwrap().external_mcp,
+        saved.external_mcp
+    );
+    let mut masked = nyaterm_core::mask_ai_settings(saved.clone());
+    masked.external_mcp.stdio_client = McpClient::OpenCode;
+    store.save_ai_settings(masked).unwrap();
+    drop(store);
+    let store = ConnectionStore::open(&dir).unwrap();
+    let loaded = store.load_ai_settings().unwrap();
+    assert_eq!(loaded.external_mcp.stdio_client, McpClient::OpenCode);
+    assert_eq!(
+        loaded.external_mcp.http_client,
+        saved.external_mcp.http_client
+    );
+    assert_eq!(loaded.external_mcp.extra, saved.external_mcp.extra);
+    drop(store);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn security_key_reference_survives_encrypted_storage_sync_and_backups() {
+    use ssh_key::{LineEnding, PrivateKey, private::SkEd25519, public};
+    let source_dir = unique_temp_dir("security-key-source");
+    let public_key = public::Ed25519PublicKey([37; 32]);
+    let reference = PrivateKey::from(
+        SkEd25519::new(
+            public::SkEd25519::new(public_key, "ssh:compatibility-fixture"),
+            0x05,
+            vec![17; 32],
+        )
+        .unwrap(),
+    );
+    let encoded = reference
+        .to_openssh(LineEnding::LF)
+        .unwrap()
+        .trim()
+        .to_string();
+    let source = ConnectionStore::open(&source_dir).unwrap();
+    let id = source
+        .save_ssh_key(SshKey {
+            id: "hardware-fixture".into(),
+            sort_order: 0,
+            name: "Hardware fixture".into(),
+            key: Some(encoded.clone().into()),
+            cert: None,
+            passphrase: None,
+            key_file_path: None,
+            cert_file_path: None,
+            has_key_data: false,
+            has_cert_data: false,
+        })
+        .unwrap();
+    let assert_reference = |store: &ConnectionStore| {
+        let key = store.load_decrypted_ssh_key_by_id(&id).unwrap().unwrap();
+        assert_eq!(key.key_data.as_deref(), Some(encoded.as_str()));
+        assert!(key.passphrase.is_none());
+        let parsed = PrivateKey::from_openssh(key.key_data.as_deref().unwrap()).unwrap();
+        assert_eq!(parsed.key_data(), reference.key_data());
+    };
+    assert_reference(&source);
+    for kind in [PortableSnapshotKind::Backup, PortableSnapshotKind::Sync] {
+        let mut snapshot = source
+            .build_raw_portable_snapshot(kind, "device", "test")
+            .unwrap();
+        snapshot.recalculate_hash().unwrap();
+        let target = ConnectionStore::open(unique_temp_dir("security-key-snapshot")).unwrap();
+        target.apply_raw_portable_snapshot(&snapshot).unwrap();
+        assert_reference(&target);
+    }
+    drop(source);
+    assert_reference(&ConnectionStore::open(&source_dir).unwrap());
+    let backup_path = unique_temp_dir("security-key-backup").join("settings.redb");
+    let target_dir = unique_temp_dir("security-key-restored");
+    ConnectionStore::export_config_database(&source_dir, None, &backup_path).unwrap();
+    ConnectionStore::import_config_database(&target_dir, None, &backup_path).unwrap();
+    assert_reference(&ConnectionStore::open(&target_dir).unwrap());
+}
+
+#[test]
+fn login_identity_policy_is_device_local_but_preserved_by_backup_for_ssh_and_mosh() {
+    use nyaterm_core::models::connection::agent_auth::SshAgentAuthPolicy;
+    for kind in ["ssh", "mosh"] {
+        let dir = unique_temp_dir(&format!("login-policy-{kind}"));
+        let store = ConnectionStore::open(&dir).unwrap();
+        let mut connection: SavedConnection = serde_json::from_value(serde_json::json!({
+            "id":"agent-login", "name":"Agent login", "type":kind, "host":"example.test",
+            "auth":{"mode":"agent"},
+            "auth_agent_policy":{"mode":"allowlist","fingerprints":[format!("SHA256:{}", "A".repeat(43))]}
+        })).unwrap();
+        let original_policy = match &connection.config {
+            ConnectionType::Ssh {
+                auth_agent_policy, ..
+            }
+            | ConnectionType::Mosh {
+                auth_agent_policy, ..
+            } => auth_agent_policy.clone(),
+            _ => unreachable!(),
+        };
+        store.save_connection(&connection).unwrap();
+        let read_policy = || match store.get_connection("agent-login").unwrap().unwrap().config {
+            ConnectionType::Ssh {
+                auth_agent_policy, ..
+            }
+            | ConnectionType::Mosh {
+                auth_agent_policy, ..
+            } => auth_agent_policy,
+            _ => unreachable!(),
+        };
+        assert_eq!(read_policy(), original_policy);
+        let mut sync = store
+            .build_raw_portable_snapshot(nyaterm_core::PortableSnapshotKind::Sync, "device", "test")
+            .unwrap();
+        sync.recalculate_hash().unwrap();
+        let portable: SessionsConfig = serde_json::from_str(&sync.entities["sessions"]).unwrap();
+        assert!(
+            serde_json::to_value(&portable.connections[0])
+                .unwrap()
+                .get("auth_agent_policy")
+                .is_none()
+        );
+        let mut backup = store
+            .build_raw_portable_snapshot(
+                nyaterm_core::PortableSnapshotKind::Backup,
+                "device",
+                "test",
+            )
+            .unwrap();
+        backup.recalculate_hash().unwrap();
+        match &mut connection.config {
+            ConnectionType::Ssh {
+                auth_agent_policy, ..
+            }
+            | ConnectionType::Mosh {
+                auth_agent_policy, ..
+            } => *auth_agent_policy = SshAgentAuthPolicy::All,
+            _ => unreachable!(),
+        }
+        store.save_connection(&connection).unwrap();
+        store.apply_raw_portable_snapshot(&sync).unwrap();
+        assert_eq!(read_policy(), SshAgentAuthPolicy::All);
+        store.apply_raw_portable_snapshot(&backup).unwrap();
+        assert_eq!(read_policy(), original_policy);
+        store.apply_raw_portable_snapshot(&sync).unwrap();
+        assert_eq!(read_policy(), original_policy);
+        // A new device receives no restriction from the source device.
+        store.delete_connection("agent-login").unwrap();
+        store.apply_raw_portable_snapshot(&sync).unwrap();
+        assert_eq!(read_policy(), SshAgentAuthPolicy::All);
+        // Invalid imports must not overwrite an existing valid configuration.
+        let mut sessions: serde_json::Value =
+            serde_json::from_str(&backup.entities["sessions"]).unwrap();
+        sessions["connections"][0]["auth_agent_policy"] =
+            serde_json::json!({"mode":"allowlist","fingerprints":[]});
+        backup
+            .entities
+            .insert("sessions".into(), sessions.to_string());
+        backup.recalculate_hash().unwrap();
+        assert!(store.apply_raw_portable_snapshot(&backup).is_err());
+        assert_eq!(read_policy(), SshAgentAuthPolicy::All);
+        drop(store);
+        std::fs::remove_dir_all(dir).ok();
+    }
+}
+
+#[test]
+fn sm2_known_hosts_preserve_existing_format_and_detect_key_changes() {
+    let dir = unique_temp_dir("sm2-known-hosts");
+    let key = "AAAAA3NtMgAAAANzbTIAAABBBDLEriwfGYEZX5kERmo5yZSP4wu/8mYL4XFaRYkzTHTHvDc2ovT2d5xZvc7ja2khU9Cph3zGKkdAAt8y5SE58KA=";
+    let line = format!("gm.example sm2 {key} fixture");
+    {
+        let store = ConnectionStore::open(&dir).unwrap();
+        store
+            .replace_known_hosts_export("# existing format\nlegacy.example ssh-ed25519 AAAA\n")
+            .unwrap();
+        store.upsert_known_host(&line).unwrap();
+    }
+    let store = ConnectionStore::open(&dir).unwrap();
+    assert_eq!(
+        store.check_known_host("gm.example", "sm2", key).unwrap(),
+        KnownHostCheck::Match
+    );
+    assert_eq!(
+        store
+            .check_known_host("gm.example", "sm2", "changed")
+            .unwrap(),
+        KnownHostCheck::HostSeen
+    );
+    assert_eq!(
+        store
+            .check_known_host("legacy.example", "ssh-ed25519", "AAAA")
+            .unwrap(),
+        KnownHostCheck::Match
+    );
+    let entries = store.list_known_hosts().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].fingerprint.starts_with("SHA256:"));
+    let exported = store.render_known_hosts_export().unwrap();
+    assert!(exported.contains(&line));
+    assert!(exported.contains("# existing format"));
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
 }

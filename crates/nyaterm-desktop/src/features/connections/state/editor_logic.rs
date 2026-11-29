@@ -235,7 +235,13 @@ pub(super) fn set_connection_editor_select_value(
         }
         ConnectionEditorSelect::SshAlgorithmMode => {
             let mode = value.unwrap_or_else(|| "compatible".to_string());
-            if mode == "custom" {
+            if mode == "gm" {
+                let preset = &nyaterm_transport::supported_ssh_algorithms().gm;
+                editor.ssh_algorithm_kex.clone_from(&preset.kex);
+                editor.ssh_algorithm_ciphers.clone_from(&preset.ciphers);
+                editor.ssh_algorithm_macs.clone_from(&preset.macs);
+                editor.ssh_algorithm_host_keys.clone_from(&preset.host_keys);
+            } else if mode == "custom" {
                 let defaults = &nyaterm_transport::supported_ssh_algorithms().compatible;
                 if editor.ssh_algorithm_kex.is_empty() {
                     editor.ssh_algorithm_kex.clone_from(&defaults.kex);
@@ -257,7 +263,8 @@ pub(super) fn set_connection_editor_select_value(
                 editor.ssh_algorithm_macs.clear();
                 editor.ssh_algorithm_host_keys.clear();
             }
-            editor.ssh_algorithm_mode = mode;
+            // "gm" is an editor action, never a persisted algorithm mode.
+            editor.ssh_algorithm_mode = if mode == "gm" { "custom".into() } else { mode };
         }
         ConnectionEditorSelect::SshProfile => {
             editor.ssh_profile = match value.as_deref() {
@@ -617,10 +624,32 @@ pub(super) fn toggle_connection_editor_agent_allowlist_fingerprint(
     let Some(editor) = draft.as_mut() else {
         return false;
     };
-    let nyaterm_core::SshAgentForwardingPolicy::Allowlist { fingerprints } =
-        &mut editor.agent_forwarding_config.policy
-    else {
-        return false;
+    let limit = match editor.agent_picker_purpose {
+        crate::models::connections::AgentIdentityPickerPurpose::Authentication => {
+            nyaterm_core::models::connection::agent_auth::MAX_SSH_AGENT_AUTH_IDENTITIES
+        }
+        crate::models::connections::AgentIdentityPickerPurpose::Forwarding => {
+            nyaterm_core::MAX_SSH_AGENT_FORWARDING_IDENTITIES
+        }
+    };
+    let fingerprints = match editor.agent_picker_purpose {
+        crate::models::connections::AgentIdentityPickerPurpose::Authentication => {
+            let nyaterm_core::models::connection::agent_auth::SshAgentAuthPolicy::Allowlist {
+                fingerprints,
+            } = &mut editor.agent_auth_policy
+            else {
+                return false;
+            };
+            fingerprints
+        }
+        crate::models::connections::AgentIdentityPickerPurpose::Forwarding => {
+            let nyaterm_core::SshAgentForwardingPolicy::Allowlist { fingerprints } =
+                &mut editor.agent_forwarding_config.policy
+            else {
+                return false;
+            };
+            fingerprints
+        }
     };
     let fingerprint = fingerprint.trim();
     if fingerprint.is_empty() {
@@ -628,7 +657,7 @@ pub(super) fn toggle_connection_editor_agent_allowlist_fingerprint(
     }
     if let Some(index) = fingerprints.iter().position(|value| value == fingerprint) {
         fingerprints.remove(index);
-    } else if fingerprints.len() < nyaterm_core::MAX_SSH_AGENT_FORWARDING_IDENTITIES {
+    } else if fingerprints.len() < limit {
         fingerprints.push(fingerprint.to_string());
     } else {
         return false;

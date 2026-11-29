@@ -8,7 +8,7 @@ use crate::models::SettingsTab;
 use super::panel::{
     AiSettingsPresentation, CloudSyncPresentation, MasterPasswordPresentation, SettingsChrome,
     SettingsPresentation, SettingsSectionPresentation, SettingsSnapshot,
-    TransferSettingsPresentation, TranslationPresentation,
+    TransferSettingsPresentation,
 };
 
 impl NyaTermApp {
@@ -22,6 +22,7 @@ impl NyaTermApp {
     }
 
     pub(in crate::features) fn flush_settings_panel_snapshots(&mut self, cx: &mut Context<Self>) {
+        self.reconcile_mcp_activity_visibility(cx);
         self.settings.clear_panel_refresh_request();
         let main = self.build_settings_snapshot();
         self.settings_panel
@@ -106,6 +107,7 @@ impl NyaTermApp {
                 agent_management: self.ai.agent_management_view().clone(),
                 agent_editor: self.ai.agent_editor_view().clone(),
                 background_tasks: self.background_tasks_view(),
+                mcp_activity: self.mcp.activity.view.clone(),
             },
             cloud_sync: CloudSyncPresentation {
                 v4_preview: self.cloud_sync.v4_summary(),
@@ -120,13 +122,11 @@ impl NyaTermApp {
                 conflict: self.cloud_sync.conflict().cloned(),
                 github_auth: self.cloud_sync.github_auth().clone(),
             },
-            translation: {
-                let (settings, secret_draft) = self.translation.settings_draft_snapshot();
-                TranslationPresentation {
-                    settings,
-                    secret_draft,
-                }
-            },
+            translation: self.translation.settings_view(
+                self.shell
+                    .settings_draft_snapshot()
+                    .map(|base| (&base.translation_settings, &base.translation_secret_draft)),
+            ),
             transfer: TransferSettingsPresentation {
                 duplicate_policy: self.transfer.duplicate_policy(),
             },

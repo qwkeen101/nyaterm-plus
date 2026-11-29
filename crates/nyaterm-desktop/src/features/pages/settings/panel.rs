@@ -5,6 +5,7 @@ use crate::features::settings::{
 };
 use crate::features::sync::CloudSyncLiveState;
 use crate::features::text_inputs::number_input_box_from_state;
+use crate::features::translation::state::settings::TranslationSettingsView;
 use crate::features::{
     FontAvailability, FontCatalogKind, FontCatalogLoadState, FontCatalogPresentation,
     FontResolutionStatus, NyaTermApp, normalize_font_family,
@@ -12,7 +13,7 @@ use crate::features::{
 use crate::models::{
     AiActionEditorField, AiActionListKind, CloudSyncConflictState, CloudSyncSecretDraft,
     GithubGistAuthState, KeywordHighlightEditorField, KeywordMatchOption, SettingsTab,
-    SnapshotPasswordPromptState, TranslationSecretDraft,
+    SnapshotPasswordPromptState,
 };
 use crate::theme::ThemePalette;
 use gpui::{
@@ -22,7 +23,7 @@ use gpui::{
 };
 use nyaterm_core::{
     AiSettings, AppSettingsSummary, CloudSyncHistoryEntry, CloudSyncSettings, CloudSyncState,
-    KeywordHighlightConfig, TranslationSettings,
+    KeywordHighlightConfig,
 };
 use nyaterm_ui::{
     NYA_FORM_CONTROL_HEIGHT_PX, NyaInputShell, NyaNumberInputState, NyaSelect, NyaSelectOption,
@@ -72,7 +73,7 @@ pub(in crate::features) struct SettingsSnapshot {
     pub settings: SettingsPresentation,
     pub ai: AiSettingsPresentation,
     pub cloud_sync: CloudSyncPresentation,
-    pub translation: TranslationPresentation,
+    pub translation: TranslationSettingsView,
     pub transfer: TransferSettingsPresentation,
     pub text_inputs: HashMap<SharedString, Entity<nyaterm_ui::NyaInputState>>,
     pub number_inputs: HashMap<SharedString, Entity<NyaNumberInputState>>,
@@ -320,6 +321,7 @@ pub(in crate::features) struct AiSettingsPresentation {
         Arc<HashMap<(String, String), nyaterm_core::ai::provider_settings::CustomHeaderError>>,
     pub(in crate::features) agent_management: AgentManagementView,
     pub(in crate::features) agent_editor: crate::features::ai::agent_settings::AgentEditorView,
+    pub(in crate::features) mcp_activity: crate::features::mcp::activity::McpActivityView,
     pub(in crate::features) background_tasks: crate::features::mcp::tasks::BackgroundTasksView,
 }
 
@@ -333,6 +335,7 @@ impl AiSettingsPresentation {
             header_errors: Arc::new(HashMap::new()),
             agent_management: AgentManagementView::default(),
             agent_editor: Default::default(),
+            mcp_activity: Default::default(),
             background_tasks: Default::default(),
         }
     }
@@ -424,20 +427,6 @@ impl CloudSyncPresentation {
 }
 
 #[derive(Clone, Default, PartialEq)]
-pub(in crate::features) struct TranslationPresentation {
-    pub(in crate::features) settings: TranslationSettings,
-    pub(in crate::features) secret_draft: TranslationSecretDraft,
-}
-
-impl TranslationPresentation {
-    pub(in crate::features) fn settings_draft_snapshot(
-        &self,
-    ) -> (TranslationSettings, TranslationSecretDraft) {
-        (self.settings.clone(), self.secret_draft.clone())
-    }
-}
-
-#[derive(Clone, Default, PartialEq)]
 pub(in crate::features) struct TransferSettingsPresentation {
     pub(in crate::features) duplicate_policy:
         nyaterm_files::sftp_transfer_types::SftpDuplicatePolicy,
@@ -498,6 +487,8 @@ impl FontSelectOptionCache {
 pub(in crate::features) struct SettingsPanel {
     focus: FocusHandle,
     content_scroll_handles: HashMap<String, gpui::ScrollHandle>,
+    pub(in crate::features::pages::settings) agent_disclosure_focus:
+        HashMap<(String, &'static str), FocusHandle>,
     pub(in crate::features::pages::settings) pane_width: f32,
     pub(in crate::features::pages::settings) pane_height: f32,
     pub(in crate::features::pages::settings) content_width: f32,
@@ -515,7 +506,8 @@ pub(in crate::features) struct SettingsPanel {
     pub(in crate::features) settings: SettingsPresentation,
     pub(in crate::features) ai: AiSettingsPresentation,
     pub(in crate::features) cloud_sync: CloudSyncPresentation,
-    pub(in crate::features) translation: TranslationPresentation,
+    pub(in crate::features) translation: TranslationSettingsView,
+    pub(super) translation_focus: super::translation::TranslationPanelFocus,
     pub(in crate::features) transfer: TransferSettingsPresentation,
     text_inputs: HashMap<SharedString, Entity<nyaterm_ui::NyaInputState>>,
     number_inputs: HashMap<SharedString, Entity<NyaNumberInputState>>,
@@ -597,11 +589,13 @@ impl SettingsPanel {
             cloud_sync_conflict_rows_visible: false,
             app,
             focus: cx.focus_handle(),
+            agent_disclosure_focus: HashMap::new(),
             snapshot: None,
             settings: SettingsPresentation::empty(cx),
             ai: AiSettingsPresentation::empty(cx),
             cloud_sync: CloudSyncPresentation::default(),
-            translation: TranslationPresentation::default(),
+            translation: TranslationSettingsView::default(),
+            translation_focus: super::translation::TranslationPanelFocus::default(),
             transfer: TransferSettingsPresentation::default(),
             text_inputs: HashMap::new(),
             number_inputs: HashMap::new(),
@@ -1702,7 +1696,7 @@ impl SettingsPanel {
 
     pub(in crate::features) fn copy_external_mcp_config(
         &mut self,
-        client: &'static str,
+        client: &str,
         cx: &mut Context<Self>,
     ) {
         self.with_app(cx, |app, cx| app.copy_external_mcp_config(client, cx));
@@ -2068,6 +2062,70 @@ mod tests {
         cx.new(|cx| NyaTermApp::new(runtime, stores, cx))
     }
 
+    #[test]
+    fn agent_executable_picker_updates_draft_and_input_and_ignores_cancelled_or_stale_choices() {
+        let dir = TestConfigDir::new("nyaterm-agent-path-picker");
+        let mut cx = TestAppContext::single();
+        let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
+        let app = app(&mut cx, dir.path());
+        cx.update_entity(&app, |app, cx| {
+            app.open_page(NavItem::Settings, cx);
+            app.focus_settings_tab(SettingsTab::AiAgents, cx);
+        });
+        let selected = dir.path().join("adapter with spaces.cmd");
+        for response in [Some(vec![selected.clone()]), None] {
+            cx.update_entity(&app, |app, cx| {
+                app.choose_acp_executable("builtin-codex".into(), cx);
+            });
+            cx.simulate_path_prompt_response(|options| {
+                assert!(options.files);
+                assert!(!options.directories && !options.multiple);
+                response
+            });
+            cx.run_until_parked();
+            cx.update_entity(&app, |app, cx| {
+                let pending = app.ai.pending_settings();
+                let profile = nyaterm_core::ai::external_agents::profiles(&pending)
+                    .iter()
+                    .find(|profile| profile.id == "builtin-codex")
+                    .unwrap();
+                assert_eq!(profile.executable, selected.to_str().unwrap());
+                assert!(app.ai.agent_editor_view().dirty.contains("builtin-codex"));
+                app.flush_settings_panel_snapshots(cx);
+                let panel = app.settings_panel.read(cx);
+                assert_eq!(
+                    panel.text_inputs["ai.agent.builtin-codex.executable"]
+                        .read(cx)
+                        .value(cx),
+                    selected.to_str().unwrap()
+                );
+            });
+        }
+        for action in ["edit", "reset", "delete", "close"] {
+            cx.update_entity(&app, |app, cx| {
+                app.choose_acp_executable("builtin-codex".into(), cx);
+                match action {
+                    "edit" => app.edit_acp_profile(
+                        "builtin-codex",
+                        "executable",
+                        "newer-choice".into(),
+                        cx,
+                    ),
+                    "reset" => app.ai.close_settings_editors(),
+                    "delete" => app.edit_acp_profile("builtin-codex", "delete", String::new(), cx),
+                    "close" => app.cancel_settings(cx),
+                    _ => unreachable!(),
+                }
+            });
+            let expected = app.read_with(&cx, |app, _| app.ai.pending_settings());
+            cx.simulate_path_prompt_response(|_| Some(vec![dir.path().join("late-choice")]));
+            cx.run_until_parked();
+            app.read_with(&cx, |app, _| {
+                assert_eq!(app.ai.pending_settings(), expected)
+            });
+        }
+    }
+
     struct MainHost {
         app: Entity<NyaTermApp>,
         fill: bool,
@@ -2128,6 +2186,295 @@ mod tests {
         }
     }
 
+    struct McpSetupHost {
+        panel: Entity<SettingsPanel>,
+        width: f32,
+    }
+
+    impl Render for McpSetupHost {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let body = self.panel.update(cx, |panel, cx| {
+                panel.content_width = self.width;
+                panel.ai.agent_management.mcp_helper_path = Some(std::path::PathBuf::from(
+                    "/a long directory/with Unicode 猫/nyaterm-mcp",
+                ));
+                panel.ai.mcp_activity.open = true;
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .min_w_0()
+                    .child(panel.mcp_setup_content(cx))
+                    .child(panel.mcp_activity_content(cx))
+            });
+            div().w(px(self.width)).child(body)
+        }
+    }
+
+    #[test]
+    fn mcp_setup_and_activity_controls_fit_narrow_settings_panes() {
+        let dir = TestConfigDir::new("nyaterm-mcp-setup-layout");
+        let mut cx = TestAppContext::single();
+        let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
+        let app = app(&mut cx, dir.path());
+        cx.update_entity(&app, |app, cx| {
+            app.sync_component_theme(cx);
+            app.open_page(NavItem::Settings, cx);
+            app.focus_settings_tab(SettingsTab::AiAgents, cx);
+            app.flush_settings_panel_snapshots(cx);
+        });
+        let panel = cx.update_entity(&app, |app, _| app.settings_panel.clone());
+        let (host, vcx) = cx.add_window_view(|_, _| McpSetupHost { panel, width: 280. });
+        vcx.simulate_resize(gpui::size(px(1200.), px(3000.)));
+        for width in [280., 519., 1050.] {
+            host.update(vcx, |host, cx| {
+                host.width = width;
+                cx.notify();
+            });
+            for _ in 0..3 {
+                vcx.run_until_parked();
+                vcx.update(|window, cx| {
+                    window.refresh();
+                    _ = window.draw(cx);
+                });
+            }
+            for id in [
+                "ai-mcp-client",
+                "ai-mcp-config-preview",
+                "ai-mcp-activity-client",
+                "ai-mcp-activity-target",
+                "ai-mcp-activity-outcome",
+            ] {
+                let bounds = vcx
+                    .debug_bounds(id)
+                    .unwrap_or_else(|| panic!("{id} must be laid out at width {width}"));
+                assert!(bounds.size.width > px(0.), "{id} at {width}");
+                assert!(
+                    bounds.left() >= px(0.) && bounds.right() <= px(width),
+                    "{id} at {width}: {bounds:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn translation_settings_fit_narrow_panes_and_only_render_the_expanded_editor() {
+        use crate::models::TranslateInputField;
+
+        let dir = TestConfigDir::new("nyaterm-translation-settings-layout");
+        let mut cx = TestAppContext::single();
+        let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
+        let app = app(&mut cx, dir.path());
+        app.update(&mut cx, |app, cx| {
+            app.sync_component_theme(cx);
+            app.open_page(NavItem::Settings, cx);
+            app.focus_settings_tab(SettingsTab::Translation, cx);
+            app.flush_settings_panel_snapshots(cx);
+        });
+        let panel = app.read_with(&cx, |app, _| app.settings_panel.clone());
+        let (host, vcx) = cx.add_window_view(|_, _| SettingsBodyHost {
+            panel: panel.clone(),
+            width: 640.,
+        });
+        vcx.simulate_resize(gpui::size(px(1200.), px(3000.)));
+        let draw = |vcx: &mut VisualTestContext| {
+            for _ in 0..3 {
+                vcx.run_until_parked();
+                vcx.update(|window, cx| {
+                    window.refresh();
+                    _ = window.draw(cx);
+                });
+            }
+        };
+        draw(vcx);
+        let provider_ids = [
+            "translation-provider-google",
+            "translation-provider-microsoft",
+            "translation-provider-deepl",
+            "translation-provider-baidu",
+            "translation-provider-ali",
+            "translation-provider-youdao",
+        ];
+        for id in [
+            "translation-editor-deepl",
+            "translation-editor-baidu",
+            "translation-editor-ali",
+            "translation-editor-youdao",
+        ] {
+            assert!(vcx.debug_bounds(id).is_none());
+        }
+        for id in provider_ids {
+            assert!(vcx.debug_bounds(id).is_some());
+        }
+        let expand = vcx.debug_bounds("translation-expand-baidu").unwrap();
+        vcx.simulate_click(expand.center(), Modifiers::default());
+        draw(vcx);
+        let key = format!(
+            "translation.input.{}",
+            TranslateInputField::BaiduAppId.input_key()
+        );
+        let input = panel.read_with(vcx, |panel, _| panel.existing_text_input(&key).unwrap());
+        vcx.update(|window, cx| {
+            input.update(cx, |input, cx| input.focus_with_cursor_at_end(window, cx))
+        });
+        vcx.simulate_input("draft-app-id");
+        draw(vcx);
+        assert!(panel.read_with(vcx, |panel, _| panel.snapshot().unwrap().draft_dirty));
+        let collapse = vcx.debug_bounds("translation-expand-baidu").unwrap();
+        vcx.simulate_click(collapse.center(), Modifiers::default());
+        draw(vcx);
+        assert!(vcx.debug_bounds("translation-editor-baidu").is_none());
+        let keystroke = gpui::Keystroke::parse("space").unwrap();
+        vcx.simulate_event(gpui::KeyDownEvent {
+            keystroke: keystroke.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        });
+        vcx.simulate_event(gpui::KeyUpEvent { keystroke });
+        draw(vcx);
+        assert!(
+            vcx.debug_bounds("translation-editor-baidu").is_some(),
+            "collapse must restore keyboard focus to the disclosure"
+        );
+        assert_eq!(
+            input.read_with(vcx, |input, cx| input.value(cx)),
+            "draft-app-id"
+        );
+        for width in [280., 479., 480., 820., 1100.] {
+            host.update(vcx, |host, cx| {
+                host.width = width;
+                cx.notify();
+            });
+            draw(vcx);
+            let body = vcx.debug_bounds("translation-settings").unwrap();
+            assert_eq!(body.size.width, px(width));
+            assert_eq!(body.left(), px(0.));
+            for id in provider_ids {
+                let row = vcx.debug_bounds(id).unwrap();
+                assert!(
+                    row.left() >= body.left() && row.right() <= body.right(),
+                    "provider at {width}: {row:?}"
+                );
+            }
+            for id in [
+                "translation-field-baidu-app-id",
+                "translation-field-baidu-app-key",
+                "translation-expand-baidu",
+                "translation-expand-deepl",
+                "translation-expand-ali",
+                "translation-expand-youdao",
+            ] {
+                let bounds = vcx.debug_bounds(id).unwrap();
+                assert!(
+                    bounds.size.width > px(0.)
+                        && bounds.left() >= body.left()
+                        && bounds.right() <= body.right(),
+                    "field at {width}: {bounds:?}"
+                );
+            }
+        }
+        let expand = vcx.debug_bounds("translation-expand-deepl").unwrap();
+        vcx.simulate_click(expand.center(), Modifiers::default());
+        draw(vcx);
+        assert!(vcx.debug_bounds("translation-editor-baidu").is_none());
+        assert!(vcx.debug_bounds("translation-editor-deepl").is_some());
+        assert_eq!(
+            input.read_with(vcx, |input, cx| input.value(cx)),
+            "draft-app-id"
+        );
+    }
+
+    #[test]
+    fn agent_cards_keep_switches_independent_and_restore_focus_when_collapsing_inputs() {
+        let dir = TestConfigDir::new("nyaterm-agent-card-interactions");
+        let mut cx = TestAppContext::single();
+        let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
+        let app = app(&mut cx, dir.path());
+        cx.update_entity(&app, |app, cx| {
+            app.sync_component_theme(cx);
+            app.open_page(NavItem::Settings, cx);
+            app.focus_settings_tab(SettingsTab::AiAgents, cx);
+            app.flush_settings_panel_snapshots(cx);
+        });
+        let panel = cx.update_entity(&app, |app, _| app.settings_panel.clone());
+        let (_, vcx) = cx.add_window_view(|_, _| SettingsBodyHost {
+            panel: panel.clone(),
+            width: 640.,
+        });
+        vcx.simulate_resize(gpui::size(px(900.), px(1100.)));
+        for _ in 0..3 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.refresh();
+                _ = window.draw(cx);
+            });
+        }
+        assert!(
+            vcx.debug_bounds("acp-profile-field-builtin-codex-name")
+                .is_none()
+        );
+        let toggle = vcx.debug_bounds("acp-enabled-builtin-codex").unwrap();
+        vcx.simulate_click(toggle.center(), Modifiers::default());
+        vcx.run_until_parked();
+        app.read_with(vcx, |app, _| {
+            assert!(
+                !app.ai
+                    .agent_editor_view()
+                    .expanded
+                    .contains("builtin-codex")
+            )
+        });
+        let expand = vcx.debug_bounds("acp-expand-builtin-codex").unwrap();
+        vcx.simulate_click(expand.center(), Modifiers::default());
+        for _ in 0..3 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.refresh();
+                _ = window.draw(cx);
+            });
+        }
+        assert!(
+            vcx.debug_bounds("acp-profile-field-builtin-codex-name")
+                .is_some()
+        );
+        let input = panel.read_with(vcx, |panel, _| {
+            panel.text_inputs["ai.agent.builtin-codex.name"].clone()
+        });
+        vcx.update(|window, cx| {
+            input.update(cx, |input, cx| input.focus_with_cursor_at_end(window, cx));
+        });
+        vcx.simulate_input(" edited");
+        vcx.run_until_parked();
+        let value = input.read_with(vcx, |input, cx| input.value(cx));
+        let collapse = vcx.debug_bounds("acp-expand-builtin-codex").unwrap();
+        vcx.simulate_click(collapse.center(), Modifiers::default());
+        for _ in 0..3 {
+            vcx.run_until_parked();
+            vcx.update(|window, cx| {
+                window.refresh();
+                _ = window.draw(cx);
+            });
+        }
+        assert!(
+            vcx.debug_bounds("acp-profile-field-builtin-codex-name")
+                .is_none()
+        );
+        vcx.update(|window, cx| {
+            let focus =
+                &panel.read(cx).agent_disclosure_focus[&("builtin-codex".into(), "expanded")];
+            assert!(focus.is_focused(window));
+            assert_eq!(input.read(cx).value(cx), value);
+        });
+        let expand = vcx.debug_bounds("acp-expand-builtin-codex").unwrap();
+        vcx.simulate_click(expand.center(), Modifiers::default());
+        vcx.run_until_parked();
+        assert_eq!(input.read_with(vcx, |input, cx| input.value(cx)), value);
+    }
+
     #[test]
     fn ai_settings_grids_follow_body_width_in_a_large_window() {
         let dir = TestConfigDir::new("nyaterm-settings-grid-width");
@@ -2176,25 +2523,30 @@ mod tests {
             assert_eq!(first.top() == third.top(), columns == 3);
             assert!(third.right() <= px(width));
         }
-        for (tab, first, second) in [
+        for (tab, first, second, breakpoint) in [
             (
                 SettingsTab::AiGeneral,
                 "ai-general-context-field",
                 "ai-general-timeout-field",
+                1024.,
             ),
             (
                 SettingsTab::AiAgents,
                 "acp-profile-field-builtin-codex-name",
-                "acp-profile-field-builtin-codex-executable",
+                "acp-profile-field-builtin-codex-model",
+                640.,
             ),
         ] {
             vcx.update(|_, cx| {
                 app.update(cx, |app, cx| {
                     app.focus_settings_tab(tab, cx);
+                    if tab == SettingsTab::AiAgents {
+                        app.edit_acp_profile("builtin-codex", "expanded", String::new(), cx);
+                    }
                     app.flush_settings_panel_snapshots(cx);
                 });
             });
-            for width in [1023., 1024., 519.] {
+            for width in [360., 519., 639., 640., 1023., 1024.] {
                 host.update(vcx, |host, cx| {
                     host.width = width;
                     cx.notify();
@@ -2207,7 +2559,7 @@ mod tests {
                 let second = vcx.debug_bounds(second).unwrap();
                 assert_eq!(
                     first.top() == second.top(),
-                    width >= 1024.,
+                    width >= breakpoint,
                     "{tab:?} at {width}"
                 );
                 assert!(second.right() <= px(width));

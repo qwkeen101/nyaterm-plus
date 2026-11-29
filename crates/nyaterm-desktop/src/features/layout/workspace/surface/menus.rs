@@ -287,6 +287,24 @@ impl NyaTermApp {
                         );
                         continue;
                     }
+                    crate::models::WorkspaceTabId::Plugin(id) => {
+                        let title = self.plugin_title(&id, cx);
+                        list = list.child(
+                            div()
+                                .id(gpui::SharedString::from(format!("open-plugin-{}", id.id())))
+                                .px_3()
+                                .py_2()
+                                .text_xs()
+                                .cursor_pointer()
+                                .child(title)
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    app.activate_workspace_tab(&key, cx);
+                                    app.shell.close_root_menus();
+                                    app.focus_active_workspace_surface(window, cx);
+                                })),
+                        );
+                        continue;
+                    }
                     crate::models::WorkspaceTabId::Settings => {
                         let selected = active_id.as_deref() == Some(&key);
                         list = list.child(
@@ -1148,6 +1166,7 @@ mod tests {
             ai_execution_profile: Default::default(),
             x11_forwarding: false,
             auth_agent_endpoint: None,
+            auth_agent_policy: Default::default(),
             agent_forwarding_config: None,
             legacy_agent_forwarding: None,
             encoding: String::new(),

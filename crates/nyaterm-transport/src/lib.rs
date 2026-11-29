@@ -66,6 +66,7 @@ pub mod mosh;
 pub mod network_route;
 pub mod networktools;
 pub mod protocol_transfer;
+pub mod security_key;
 pub mod ssh_channel;
 pub mod ssh_services;
 #[cfg(test)]
@@ -83,6 +84,7 @@ pub mod session_notice;
 mod session_types;
 mod ssh_agent;
 mod ssh_agent_broker;
+pub mod ssh_agent_preview;
 mod ssh_algorithms;
 mod ssh_auth;
 #[cfg(test)]
