@@ -28,6 +28,7 @@ mod input;
 
 pub(in crate::features) use input::{
     StagedCommandInput, StagedQuickCommandWriteError, TerminalMouseReportRequest,
+    right_click_reaches_application,
 };
 #[cfg(test)]
 use input::{

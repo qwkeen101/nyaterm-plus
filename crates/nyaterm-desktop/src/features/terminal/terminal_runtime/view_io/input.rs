@@ -5,8 +5,9 @@ use crate::terminal::{
 };
 use gpui::{Context, KeyDownEvent, KeyUpEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Window};
 use nyaterm_core::{
-    TerminalMouseReportEligibility, TerminalWireWriteKind, terminal_input_fanout_status,
-    terminal_mouse_report_should_send, terminal_wire_write_disposition,
+    TerminalMouseReportEligibility, TerminalRightClickAction, TerminalWireWriteKind,
+    terminal_input_fanout_status, terminal_mouse_report_should_send,
+    terminal_wire_write_disposition,
 };
 use std::time::{Duration, Instant};
 
@@ -107,6 +108,19 @@ pub(super) fn mouse_wheel_bypasses_alt_gate(button: u8, alternate_screen: bool) 
 /// variant the application treats differently (Claude Code ignores Meta+wheel).
 pub(super) fn mouse_report_encodes_alt(require_alt: bool, alt_pressed: bool) -> bool {
     alt_pressed && !require_alt
+}
+
+/// The right button keeps the action the user configured for it. Full-screen
+/// applications request mouse reporting for clicks and the wheel, and almost
+/// none of them use the right button, so the request must not silently replace
+/// the configured menu or paste. `None` gives the button to the application,
+/// and the Alt gate still does when reports require Alt.
+pub(in crate::features) fn right_click_reaches_application(
+    action: TerminalRightClickAction,
+    require_alt: bool,
+    alt_pressed: bool,
+) -> bool {
+    action == TerminalRightClickAction::None || (require_alt && alt_pressed)
 }
 
 #[derive(Clone, Copy)]

@@ -1,7 +1,7 @@
 use super::{
     TERMINAL_INPUT_LATENCY_WINDOW, TERMINAL_USER_SCROLL_ACTIVE_WINDOW,
     lost_mouse_report_release_button, mouse_report_allowed_by_alt,
-    mouse_report_encodes_alt, mouse_wheel_bypasses_alt_gate,
+    mouse_report_encodes_alt, mouse_wheel_bypasses_alt_gate, right_click_reaches_application,
     terminal_cursor_position_changed, terminal_cursor_visible_for_display_offset,
     terminal_input_latency_active, terminal_key_bytes_for_mode_and_settings,
     terminal_live_action_link_enrichment_allowed, terminal_mouse_report_button,
@@ -22,6 +22,7 @@ use crate::models::{
 use crate::terminal::{TerminalBufferMatch, TerminalKeyMode};
 use crate::test_support::TestConfigDir;
 use gpui::{AppContext as _, KeyDownEvent, MouseButton, TestAppContext};
+use nyaterm_core::TerminalRightClickAction;
 use nyaterm_terminal::TerminalScreen;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -129,6 +130,23 @@ fn alt_used_as_the_mouse_gate_is_not_encoded_as_a_modifier() {
     assert!(!mouse_report_encodes_alt(true, false));
     assert!(mouse_report_encodes_alt(false, true));
     assert!(!mouse_report_encodes_alt(false, false));
+}
+
+#[test]
+fn right_click_keeps_its_configured_action_while_an_application_reports_the_mouse() {
+    for action in [TerminalRightClickAction::Menu, TerminalRightClickAction::Paste] {
+        assert!(!right_click_reaches_application(action, false, false));
+        assert!(!right_click_reaches_application(action, false, true));
+        assert!(!right_click_reaches_application(action, true, false));
+        assert!(right_click_reaches_application(action, true, true), "{action:?}");
+    }
+    for (require_alt, alt) in [(false, false), (false, true), (true, false), (true, true)] {
+        assert!(right_click_reaches_application(
+            TerminalRightClickAction::None,
+            require_alt,
+            alt
+        ));
+    }
 }
 
 #[test]

@@ -16,4 +16,5 @@ mod view_io;
 mod wrapping;
 pub(in crate::features) use view_io::{
     StagedCommandInput, StagedQuickCommandWriteError, TerminalMouseReportRequest,
+    right_click_reaches_application,
 };

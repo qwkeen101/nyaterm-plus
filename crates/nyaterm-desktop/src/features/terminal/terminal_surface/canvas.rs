@@ -15,7 +15,9 @@ use nyaterm_terminal::{TerminalScreen, TerminalSnapshot};
 use nyaterm_ui::{NyaContextMenu, NyaCopy, NyaPaste, NyaSelectAll};
 
 use crate::features::NyaTermApp;
-use crate::features::terminal::terminal_runtime::TerminalMouseReportRequest;
+use crate::features::terminal::terminal_runtime::{
+    TerminalMouseReportRequest, right_click_reaches_application,
+};
 use crate::features::terminal::terminal_selection_runtime::{
     terminal_bounds_tracker, terminal_gutter_metrics,
 };
@@ -708,10 +710,7 @@ impl NyaTermApp {
                 .settings
                 .summary()
                 .interaction_terminal_right_click_action
-                == nyaterm_core::TerminalRightClickAction::Menu
-            && (local_mode_active
-                || !terminal_mouse_reporting
-                || self.settings.summary().interaction_mouse_events_require_alt);
+                == nyaterm_core::TerminalRightClickAction::Menu;
         let context_menu_app = cx.entity().downgrade();
         let context_menu_session_id = session_id.clone();
 
@@ -912,12 +911,21 @@ impl NyaTermApp {
                                             this.activate_workspace_pane(session_id.clone(), cx);
                                             this.clear_terminal_context_word();
                                             window.focus(&this.terminal.input.focus, cx);
-                                            if let Some(cell) = this
-                                                .point_to_terminal_cell_for_session(
-                                                    Some(session_id.as_str()),
-                                                    event.position,
-                                                    cx,
-                                                )
+                                            let settings = this.settings.summary();
+                                            let right_click_action =
+                                                settings.interaction_terminal_right_click_action;
+                                            let to_application = right_click_reaches_application(
+                                                right_click_action,
+                                                settings.interaction_mouse_events_require_alt,
+                                                event.modifiers.alt,
+                                            );
+                                            if to_application
+                                                && let Some(cell) = this
+                                                    .point_to_terminal_cell_for_session(
+                                                        Some(session_id.as_str()),
+                                                        event.position,
+                                                        cx,
+                                                    )
                                                 && this.maybe_send_mouse_report_for_session(
                                                     TerminalMouseReportRequest {
                                                         session_id: &session_id,
@@ -934,11 +942,7 @@ impl NyaTermApp {
                                                 cx.stop_propagation();
                                                 return;
                                             }
-                                            match this
-                                                .settings
-                                                .summary()
-                                                .interaction_terminal_right_click_action
-                                            {
+                                            match right_click_action {
                                                 nyaterm_core::TerminalRightClickAction::Paste => {
                                                     this.paste_from_clipboard(window, cx);
                                                     this.clear_terminal_selection(cx);
