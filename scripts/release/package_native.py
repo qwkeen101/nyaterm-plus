@@ -585,11 +585,19 @@ def create_windows_packages(
             !insertmacro MUI_PAGE_DIRECTORY
             !insertmacro MUI_PAGE_INSTFILES
             !define MUI_FINISHPAGE_RUN "$INSTDIR\NyaTerm.exe"
-            !define MUI_FINISHPAGE_RUN_TEXT "Launch {identity.display_name}"
+            !define MUI_FINISHPAGE_RUN_TEXT "$(FinishRunText)"
             !insertmacro MUI_PAGE_FINISH
             !insertmacro MUI_UNPAGE_CONFIRM
             !insertmacro MUI_UNPAGE_INSTFILES
+            !insertmacro MUI_LANGUAGE "SimpChinese"
             !insertmacro MUI_LANGUAGE "English"
+
+            LangString FinishRunText ${{LANG_SIMPCHINESE}} "启动 {identity.display_name}"
+            LangString FinishRunText ${{LANG_ENGLISH}} "Launch {identity.display_name}"
+            LangString RunningAppPrompt ${{LANG_SIMPCHINESE}} "{identity.display_name} 正在以下目录运行：$\r$\n$INSTDIR$\r$\n$\r$\n是否自动关闭后继续？"
+            LangString RunningAppPrompt ${{LANG_ENGLISH}} "{identity.display_name} is currently running in:$\r$\n$INSTDIR$\r$\n$\r$\nClose it automatically and continue?"
+            LangString RunningAppRetry ${{LANG_SIMPCHINESE}} "无法自动关闭 {identity.display_name}。$\r$\n请先手动退出 {identity.display_name}（包括系统托盘图标），然后点击「重试」。"
+            LangString RunningAppRetry ${{LANG_ENGLISH}} "Could not automatically close {identity.display_name}.$\r$\nPlease exit {identity.display_name} (including from the system tray) and click Retry."
 
             !macro EnsureTargetAppClosed UN
             Function ${{UN}}EnsureTargetAppClosed
@@ -644,7 +652,7 @@ def create_windows_packages(
                   ${{ExitDo}}
                 ${{EndIf}}
 
-                MessageBox MB_ICONEXCLAMATION|MB_YESNO|MB_DEFBUTTON1 "{identity.display_name} is currently running in:$\r$\n$INSTDIR$\r$\n$\r$\nClose it automatically and continue?" /SD IDYES IDYES close_running_app
+                MessageBox MB_ICONEXCLAMATION|MB_YESNO|MB_DEFBUTTON1 "$(RunningAppPrompt)" /SD IDYES IDYES close_running_app
                   Pop $3
                   Pop $2
                   Pop $1
@@ -656,7 +664,7 @@ def create_windows_packages(
                 Pop $0
                 Pop $1
                 ${{If}} $0 != "0"
-                  MessageBox MB_ICONSTOP|MB_RETRYCANCEL "Could not automatically close {identity.display_name}.$\r$\nPlease exit {identity.display_name} (including from the system tray) and click Retry." /SD IDCANCEL IDRETRY retry_running_check
+                  MessageBox MB_ICONSTOP|MB_RETRYCANCEL "$(RunningAppRetry)" /SD IDCANCEL IDRETRY retry_running_check
                     Pop $3
                     Pop $2
                     Pop $1
@@ -724,7 +732,7 @@ def create_windows_packages(
             SectionEnd
             """
         ).lstrip(),
-        encoding="utf-8",
+        encoding="utf-8-sig",
     )
     run([find_makensis(), str(script)])
     if includes_windows_msi(artifact_version):

@@ -425,7 +425,9 @@ def verify_windows_installer_script(content: str, version: str) -> None:
         f'VIAddVersionKey "FileVersion" "{version}"',
         f'VIAddVersionKey "FileDescription" "{identity.display_name} native GPUI terminal"',
         r'!define MUI_FINISHPAGE_RUN "$INSTDIR\NyaTerm.exe"',
-        f'!define MUI_FINISHPAGE_RUN_TEXT "Launch {identity.display_name}"',
+        r'!define MUI_FINISHPAGE_RUN_TEXT "$(FinishRunText)"',
+        f'LangString FinishRunText ${{LANG_SIMPCHINESE}} "启动 {identity.display_name}"',
+        f'LangString FinishRunText ${{LANG_ENGLISH}} "Launch {identity.display_name}"',
         f'WriteRegStr HKCU "{identity.windows_registry_key}" "InstallDir" "$INSTDIR"',
         f'WriteRegStr HKCU "{identity.windows_uninstall_key}" "DisplayName" "{identity.display_name}"',
         rf'WriteRegStr HKCU "Software\Classes\{identity.desktop_id}" "URL Protocol" ""',
@@ -469,7 +471,7 @@ def verify_windows_installer_script(content: str, version: str) -> None:
 def verify_windows_installer(path: Path, target: str, version: str) -> None:
     identity = package_native.release_identity(version)
     script = package_native.WORK_DIR / "nyaterm-installer.nsi"
-    verify_windows_installer_script(script.read_text(encoding="utf-8"), version)
+    verify_windows_installer_script(script.read_text(encoding="utf-8-sig"), version)
     if sys.platform == "win32":
         metadata = windows_version_info(path)
         expected_strings = {
