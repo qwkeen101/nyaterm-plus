@@ -48,7 +48,10 @@ def prepare(target: str = "x86_64-pc-windows-msvc") -> Path:
 
     actual_hash = hashlib.sha256(archive_path.read_bytes()).hexdigest()
     expected_hash = entry.get("sha256", "").strip().lower()
-    if expected_hash and actual_hash != expected_hash:
+    # An unpinned archive would ship whatever the download returned.
+    if not expected_hash:
+        raise ValueError(f"sing-box archive SHA-256 is not pinned for {target}")
+    if actual_hash != expected_hash:
         raise ValueError(
             f"sing-box archive SHA-256 mismatch: expected {expected_hash}, got {actual_hash}"
         )

@@ -7,7 +7,7 @@
     },
     "aarch64-pc-windows-msvc": {
       "archive": "sing-box-1.14.6-windows-arm64.zip",
-      "sha256": ""
+      "sha256": "1c74feb669e3f1e8d75589739ab4a7f33d8035f48b16ad980ac91078d871a840"
     }
   }
 }
