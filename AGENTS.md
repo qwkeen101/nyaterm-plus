@@ -43,8 +43,13 @@ must include explicit conversion logic and tests.
     owns execution, approval validation, transcript scheduling and input entities.
   * `nyaterm-notes-gpui`: note tree rows and editor presentation/formatting.
     Desktop owns document/input entities, 800ms autosave, conflicts and closing.
-  * `nyaterm-connections-gpui`: connection details and shared connection/batch
-    editor presentation. Desktop owns drafts, credentials, discovery and saving.
+  * `nyaterm-connections-gpui`: connection list panel, immutable snapshots,
+    typed interactions, menus, drag presentation, connection details and shared
+    connection/batch editor presentation. Desktop owns catalogs, drafts, input
+    entities, credentials, discovery, target validation, deferred snapshot delivery
+    and saving. Its default-off `test-support` exposes controlled drag observations
+    and render counters for desktop integration tests. Core's `connection_list`
+    owns pure list projections, sorting, cache-key contracts and import summaries.
   The default-off remote-monitor `test-support` feature exposes only fixtures
   and observations needed by desktop integration tests.
 * `crates/nyaterm-executor`: UI-independent bounded blocking executor, cancellation,
@@ -111,8 +116,12 @@ must include explicit conversion logic and tests.
   highlighting, images, and painting. Its `scrollbar`, `decorations`, `gutter` and `ime`
   modules own reusable presentation; desktop retains drag/session routing,
   action-link cache selection and composition editing state.
+* `crates/nyaterm-et`: UI-independent Eternal Terminal protocol, authenticated
+  recovery, bounded replay and byte-stream client. It has no workspace dependencies.
+  Transport owns dialing, SSH bootstrap and worker lifetimes; desktop owns auxiliary
+  SSH recovery and notices. Session credentials are memory-only.
 * `crates/nyaterm-mosh`: UI-independent authenticated Mosh UDP protocol, state synchronization, framebuffer and prediction engine, adapted from NyaMosh. It has no workspace dependencies. Transport owns SSH bootstrap and worker lifetimes; desktop owns auxiliary SSH recovery.
-* `crates/nyaterm-transport`: local PTY, SSH authentication and channels, Mosh, Telnet,
+* `crates/nyaterm-transport`: local PTY, SSH authentication and channels, Mosh, ET, Telnet,
   Serial, tunnels, session lifecycle, tmux, and transfer-protocol runtime. It
   exposes file-session probe injection and must not depend on the file,
   recording, or remote-operations crates.

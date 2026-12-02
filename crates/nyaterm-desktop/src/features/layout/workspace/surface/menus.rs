@@ -68,6 +68,7 @@ fn new_session_connection_protocol(connection: &SavedConnection) -> &'static str
         ConnectionType::Serial { .. } => "serial",
         ConnectionType::Rdp { .. } => "rdp",
         ConnectionType::Ssh { .. } => "ssh",
+        ConnectionType::Et { .. } => "et",
         ConnectionType::Mosh { .. } => "mosh",
         ConnectionType::Vnc { .. } => "vnc",
         ConnectionType::Spice { .. } => "spice",
@@ -331,6 +332,24 @@ impl NyaTermApp {
                         );
                         continue;
                     }
+                    crate::models::WorkspaceTabId::Note(id) => {
+                        let (name, dirty) = self.note_tab_title(&id, cx);
+                        list = list.child(
+                            div()
+                                .id(gpui::SharedString::from(format!("open-note-{id}")))
+                                .px_3()
+                                .py_2()
+                                .text_xs()
+                                .cursor_pointer()
+                                .child(if dirty { format!("● {name}") } else { name })
+                                .on_click(cx.listener(move |app, _, window, cx| {
+                                    app.activate_workspace_tab(&key, cx);
+                                    app.shell.close_root_menus();
+                                    app.focus_active_workspace_surface(window, cx);
+                                })),
+                        );
+                        continue;
+                    }
                     crate::models::WorkspaceTabId::Session(_) => {}
                 }
                 let Some(session) = self.session.session_info(&key) else {
@@ -363,6 +382,7 @@ impl NyaTermApp {
                     || match session.kind {
                         nyaterm_transport::SessionKind::LocalPty => "Local",
                         nyaterm_transport::SessionKind::Ssh => "SSH",
+                        nyaterm_transport::SessionKind::Et => "ET",
                         nyaterm_transport::SessionKind::Mosh => "Mosh",
                         nyaterm_transport::SessionKind::Telnet => "Telnet",
                         nyaterm_transport::SessionKind::Serial => "Serial",

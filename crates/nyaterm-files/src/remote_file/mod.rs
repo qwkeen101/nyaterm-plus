@@ -1242,6 +1242,60 @@ impl RemoteFileService {
         }
     }
 
+    /// Explicit SFTP upload; no shell fallback can weaken exclusive-creation semantics.
+    pub fn upload_sftp_file_with_overwrite_policy<F>(
+        &self,
+        local_path: impl Into<PathBuf>,
+        remote_path: impl AsRef<str>,
+        control: SftpTransferControl,
+        options: SftpTransferOptions,
+        overwrite: bool,
+        progress: F,
+    ) -> anyhow::Result<SftpTransferSummary>
+    where
+        F: FnMut(SftpTransferProgress) + Send + 'static,
+    {
+        anyhow::ensure!(
+            self.backend()? == RemoteFileBackendKind::Sftp,
+            "File upload requires an SFTP backend"
+        );
+        self.sftp()?.upload_file_with_overwrite_policy(
+            local_path,
+            remote_path,
+            control,
+            options,
+            overwrite,
+            progress,
+        )
+    }
+
+    /// Explicit SFTP upload; no shell fallback can weaken exclusive-creation semantics.
+    pub fn upload_sftp_source_with_overwrite_policy<F>(
+        &self,
+        source: crate::sftp::upload_source::SftpUploadSource,
+        remote_path: impl AsRef<str>,
+        control: SftpTransferControl,
+        options: SftpTransferOptions,
+        overwrite: bool,
+        progress: F,
+    ) -> anyhow::Result<SftpTransferSummary>
+    where
+        F: FnMut(SftpTransferProgress) + Send + 'static,
+    {
+        anyhow::ensure!(
+            self.backend()? == RemoteFileBackendKind::Sftp,
+            "File upload requires an SFTP backend"
+        );
+        self.sftp()?.upload_source_with_overwrite_policy(
+            source,
+            remote_path,
+            control,
+            options,
+            overwrite,
+            progress,
+        )
+    }
+
     pub fn upload_file(
         &self,
         local_path: impl Into<PathBuf>,
@@ -1503,6 +1557,10 @@ impl RemoteFileService {
 
 #[derive(Debug, Clone)]
 pub enum FileTransferEndpoint {
+    Mtp {
+        service: Arc<crate::mtp::MtpFileService>,
+        path: RemoteFilePath,
+    },
     Local(PathBuf),
     Adb {
         service: Arc<crate::adb::AdbFileService>,
@@ -1547,6 +1605,11 @@ impl FileCopyRequest {
     where
         F: FnMut(SftpTransferProgress) + Send + 'static,
     {
+        if matches!(self.source, FileTransferEndpoint::Mtp { .. })
+            || matches!(self.destination, FileTransferEndpoint::Mtp { .. })
+        {
+            return crate::mtp::copy::execute(self, progress);
+        }
         if matches!(self.source, FileTransferEndpoint::Adb { .. })
             || matches!(self.destination, FileTransferEndpoint::Adb { .. })
         {
@@ -1564,6 +1627,10 @@ impl FileCopyRequest {
             ),
             FileTransferEndpoint::Remote { service, path } => (
                 crate::file_browser::FileBrowserService::Remote(service.clone()),
+                path.clone(),
+            ),
+            FileTransferEndpoint::Mtp { service, path } => (
+                crate::file_browser::FileBrowserService::Mtp(service.clone()),
                 path.clone(),
             ),
             FileTransferEndpoint::Adb { service, path } => (
@@ -1619,6 +1686,9 @@ impl FileCopyRequest {
         let control = self.control;
         let options = self.options;
         match (self.source, self.destination) {
+            (FileTransferEndpoint::Mtp { .. }, _) | (_, FileTransferEndpoint::Mtp { .. }) => {
+                unreachable!("MTP uses its copy adapter")
+            }
             (FileTransferEndpoint::Adb { .. }, _) | (_, FileTransferEndpoint::Adb { .. }) => {
                 unreachable!("Android copies use the isolated copy adapter")
             }
@@ -2318,6 +2388,7 @@ fn duplicate_decision(
         SftpDuplicatePolicy::Ask => resolver
             .ok_or_else(|| anyhow::anyhow!("duplicate resolver is required"))?
             .resolve_duplicate(&SftpDuplicateRequest {
+                allow_overwrite: true,
                 direction,
                 source_path: source.to_string(),
                 target_path: target.to_string(),
@@ -2418,6 +2489,7 @@ fn parse_enhanced_listing(
             _ => SftpFileType::Other,
         };
         entries.push(SftpFileEntry {
+            mtp_object: None,
             path: remote_join(&parent.display_path, &name),
             name,
             file_type,
@@ -2461,6 +2533,7 @@ fn parse_normal_listing(
             _ => SftpFileType::Other,
         };
         entries.push(SftpFileEntry {
+            mtp_object: None,
             path: remote_join(&parent.display_path, &name),
             name,
             file_type,
@@ -2512,6 +2585,7 @@ fn shell_properties(
             .exit_status
             == Some(0);
     Ok(SftpFileProperties {
+        mtp_object: None,
         symlink_target: None,
         name: path
             .display_path
@@ -2570,6 +2644,7 @@ fn normal_shell_properties(
             .exit_status
             == Some(0);
     Ok(SftpFileProperties {
+        mtp_object: None,
         symlink_target: None,
         name: path
             .display_path

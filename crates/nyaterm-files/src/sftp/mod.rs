@@ -49,7 +49,8 @@ pub use path_codec::SftpPathCodec;
 mod contracts;
 pub use contracts::{
     RemoteBinaryFile, RemoteFilePath, SftpAttributeUpdate, SftpFileEntry, SftpFileProperties,
-    SftpFileType, SftpRemoteTextFile, SftpTransferControl, SftpWriteTextResult,
+    SftpFileType, SftpRemoteTextFile, SftpTransferControl, SftpUploadDestinationExists,
+    SftpWriteTextResult,
 };
 mod remote_metadata;
 use remote_metadata::{
@@ -61,7 +62,9 @@ use remote_metadata::{
 mod transfer_paths;
 mod tuning;
 mod upload;
-use upload::{upload_local_file, upload_local_file_bytes};
+use upload::{upload_local_file, upload_local_file_bytes, upload_reader_bytes};
+pub mod upload_source;
+use upload_source::{SftpUploadSource, UploadInput};
 mod upload_metadata;
 pub(crate) mod upload_runtime;
 use transfer_paths::{
@@ -921,6 +924,7 @@ impl SftpService {
                             attrs.file_type() == russh_sftp::protocol::FileType::Dir
                         });
                 entries.push(SftpFileEntry {
+                    mtp_object: None,
                     name,
                     path: display_path,
                     file_type,
@@ -1190,6 +1194,7 @@ impl SftpService {
                         });
                 let permissions = attrs.permissions;
                 Ok(SftpFileProperties {
+                    mtp_object: None,
                     symlink_target: if file_type == SftpFileType::Symlink {
                         Some(codec.decode_path_lossy(
                             &session.sftp.read_link_bytes(remote_path_bytes).await?,
@@ -2326,21 +2331,96 @@ impl SftpService {
         remote_path: impl AsRef<str>,
         control: SftpTransferControl,
         options: SftpTransferOptions,
+        progress: F,
+    ) -> anyhow::Result<SftpTransferSummary>
+    where
+        F: FnMut(SftpTransferProgress) + Send + 'static,
+    {
+        self.upload_file_with_overwrite_policy(
+            local_path,
+            remote_path,
+            control,
+            options,
+            true,
+            progress,
+        )
+    }
+
+    /// Refusal is enforced before OPEN and by exclusive creation, not just a UI stat check.
+    pub fn upload_file_with_overwrite_policy<F>(
+        &self,
+        local_path: impl Into<PathBuf>,
+        remote_path: impl AsRef<str>,
+        control: SftpTransferControl,
+        options: SftpTransferOptions,
+        overwrite: bool,
+        progress: F,
+    ) -> anyhow::Result<SftpTransferSummary>
+    where
+        F: FnMut(SftpTransferProgress) + Send + 'static,
+    {
+        self.upload_input_with_overwrite_policy(
+            UploadInput::Path(local_path.into()),
+            remote_path,
+            control,
+            options,
+            overwrite,
+            progress,
+        )
+    }
+
+    /// Upload a previously validated handle without reopening its path on retries.
+    pub fn upload_source_with_overwrite_policy<F>(
+        &self,
+        source: SftpUploadSource,
+        remote_path: impl AsRef<str>,
+        control: SftpTransferControl,
+        options: SftpTransferOptions,
+        overwrite: bool,
+        progress: F,
+    ) -> anyhow::Result<SftpTransferSummary>
+    where
+        F: FnMut(SftpTransferProgress) + Send + 'static,
+    {
+        self.upload_input_with_overwrite_policy(
+            UploadInput::Opened(Box::new(source)),
+            remote_path,
+            control,
+            options,
+            overwrite,
+            progress,
+        )
+    }
+
+    fn upload_input_with_overwrite_policy<F>(
+        &self,
+        mut input: UploadInput,
+        remote_path: impl AsRef<str>,
+        control: SftpTransferControl,
+        options: SftpTransferOptions,
+        overwrite: bool,
         mut progress: F,
     ) -> anyhow::Result<SftpTransferSummary>
     where
         F: FnMut(SftpTransferProgress) + Send + 'static,
     {
         let options = self.effective_transfer_options(options);
-        let local_path = local_path.into();
+        let local_path = input.path().to_owned();
         let remote_path = remote_path.as_ref().to_string();
         let config = self.config.clone();
         let factory = self.session_factory();
         self.run_operation("upload_file", async move {
+            if matches!(input, UploadInput::Path(_)) {
+                anyhow::ensure!(
+                    tokio::fs::metadata(&local_path).await?.is_file(),
+                    "Upload source must be a regular file"
+                );
+            }
             let upload_state = UploadRuntime::default();
             let remote_path = resolve_remote_upload_target(&local_path, &remote_path)?;
             let codec = SftpPathCodec::from_ssh_config(&config)?;
             let raw_path = codec.encode_path(&remote_path)?;
+            let mut target_prepared = overwrite;
             let mut last_error = None;
             for _attempt in 0..=options.max_retries() {
                 control.check_cancelled()?;
@@ -2353,17 +2433,41 @@ impl SftpService {
                         .await?;
                     let bytes = async {
                         upload_state.validate(&session.sftp, &control).await?;
-                        upload_local_file_bytes(
-                            &session.sftp,
-                            raw_path.clone(),
-                            &local_path,
-                            &remote_path,
-                            &control,
-                            &options,
-                            &upload_state,
-                            &mut progress,
-                        )
-                        .await
+                        if !target_prepared {
+                            upload_state
+                                .require_new_file(&session.sftp, &raw_path, &control)
+                                .await?;
+                            target_prepared = true;
+                        }
+                        match &mut input {
+                            UploadInput::Path(_) => {
+                                upload_local_file_bytes(
+                                    &session.sftp,
+                                    raw_path.clone(),
+                                    &local_path,
+                                    &remote_path,
+                                    &control,
+                                    &options,
+                                    &upload_state,
+                                    &mut progress,
+                                )
+                                .await
+                            }
+                            UploadInput::Opened(source) => {
+                                upload_reader_bytes(
+                                    &session.sftp,
+                                    raw_path.clone(),
+                                    &local_path,
+                                    &remote_path,
+                                    &control,
+                                    &options,
+                                    &upload_state,
+                                    &mut source.reader,
+                                    &mut progress,
+                                )
+                                .await
+                            }
+                        }
                     }
                     .await;
                     close_upload_session(session, &upload_state).await;
@@ -2379,7 +2483,12 @@ impl SftpService {
                 .await;
                 match result {
                     Ok(summary) => return Ok(summary),
-                    Err(error) if is_sftp_transfer_cancelled(&error) => return Err(error),
+                    Err(error)
+                        if is_sftp_transfer_cancelled(&error)
+                            || error.is::<SftpUploadDestinationExists>() =>
+                    {
+                        return Err(error);
+                    }
                     Err(error) if error.is::<UploadRetryUnsafe>() => {
                         upload_state.block();
                         return Err(error);
@@ -3054,6 +3163,8 @@ mod filename_tests;
 mod overwrite_tests;
 #[cfg(test)]
 mod upload_metadata_tests;
+#[cfg(test)]
+mod upload_policy_tests;
 #[cfg(test)]
 mod upload_retry_tests;
 
@@ -4285,6 +4396,7 @@ mod tests {
     #[test]
     fn raw_tokens_distinguish_lossy_display_name_collisions() {
         let entry = |raw_name: &[u8]| SftpFileEntry {
+            mtp_object: None,
             name: "invalid-?".to_string(),
             path: "/srv/invalid-?".to_string(),
             file_type: SftpFileType::File,
@@ -4308,6 +4420,7 @@ mod tests {
     #[test]
     fn symlink_directory_semantics_are_independent_from_file_type() {
         let entry = SftpFileEntry {
+            mtp_object: None,
             name: "link".to_string(),
             path: "/srv/link".to_string(),
             file_type: SftpFileType::Symlink,

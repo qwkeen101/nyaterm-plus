@@ -54,6 +54,33 @@ fn transfer_state(cx: &TestAppContext) -> TransferFeatureState {
 }
 
 #[test]
+fn queue_id_index_survives_event_removal_restore_and_history_cleanup() {
+    let cx = TestAppContext::single();
+    let mut queue = transfer_queue(&cx);
+    for index in 0..100 {
+        queue.enqueue(transfer_job(
+            &format!("job-{index}"),
+            "session",
+            TransferJobStatus::Running,
+            true,
+        ));
+    }
+    let taken = queue.take_job("job-40").unwrap();
+    assert!(queue.job("job-40").is_none());
+    assert_eq!(queue.job("job-41").unwrap().id, "job-41");
+    queue.restore_job(taken);
+    assert_eq!(queue.job("job-40").unwrap().id, "job-40");
+    queue.remove_job("job-2");
+    queue.job_mut("job-99").unwrap().status = TransferJobStatus::Completed;
+    queue.clear_completed_jobs(Some("session"));
+    assert!(queue.job("job-99").is_none());
+    for (index, job) in queue.jobs.iter().enumerate() {
+        assert_eq!(queue.positions[&job.id], index);
+        assert_eq!(queue.job(&job.id).unwrap().id, job.id);
+    }
+}
+
+#[test]
 fn dropping_transfer_state_cancels_jobs_and_defers_joining_to_its_cleanup_owner() {
     use std::sync::mpsc;
     use std::time::Duration;
@@ -257,6 +284,7 @@ fn each_browser_filter_input_invalidates_the_memo_and_nothing_else_does() {
 
 fn file_entry(path: &str) -> SftpFileEntry {
     SftpFileEntry {
+        mtp_object: None,
         name: path.rsplit('/').next().unwrap_or(path).to_string(),
         path: path.to_string(),
         file_type: SftpFileType::File,
@@ -548,6 +576,7 @@ fn browser_navigation_clears_the_rename_click_candidate() {
 
 fn file_properties(path: &str) -> SftpFileProperties {
     SftpFileProperties {
+        mtp_object: None,
         symlink_target: None,
         name: path.rsplit('/').next().unwrap_or(path).to_string(),
         path: path.to_string(),
@@ -2342,6 +2371,7 @@ fn file_operation_context_retains_both_sessions_and_migrates_retry_identity() {
     state.track_file_operation(
         "frozen".into(),
         FileOperationContext {
+            mtp_generation: None,
             source_label: "source".into(),
             target_label: "target".into(),
             request: FileOperationRequest::Transfer(FileTransferIntent {
@@ -2403,6 +2433,7 @@ fn metadata_file_operations_are_excluded_from_shared_pause() {
     state.track_file_operation(
         "metadata".into(),
         FileOperationContext {
+            mtp_generation: None,
             source_label: "source".into(),
             target_label: "source".into(),
             request: FileOperationRequest::Mutation(FileMutationIntent {

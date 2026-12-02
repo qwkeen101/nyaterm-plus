@@ -37,6 +37,9 @@ use nyaterm_terminal_gpui::decorations::{
     terminal_line_decorations_needed, terminal_snapshot_absolute_range,
 };
 
+#[cfg(test)]
+mod character_input_tests;
+
 fn terminal_shell_placeholder_snapshot() -> std::sync::Arc<TerminalSnapshot> {
     static SNAPSHOT: std::sync::OnceLock<std::sync::Arc<TerminalSnapshot>> =
         std::sync::OnceLock::new();
@@ -84,6 +87,35 @@ impl NyaTermApp {
             cx.stop_propagation();
             return;
         }
+        if event.prefer_character_input
+            && event
+                .keystroke
+                .key_char
+                .as_ref()
+                .is_some_and(|text| !text.is_empty())
+        {
+            if self
+                .terminal
+                .local_mode
+                .is_active_for(self.session.active_id())
+            {
+                cx.stop_propagation();
+                return;
+            }
+            // Windows must translate this key into text (including AltGr/dead keys).
+            // Consuming it here prevents WM_CHAR; encoding key_char here would
+            // bypass composition. Text commits have no physical Kitty key release.
+            if let Some(id) = self.session.active_id_owned() {
+                let mut targets = self.sync_peer_session_ids(&id);
+                targets.push(id);
+                for id in targets {
+                    if let Some(view) = self.terminal.view.views.get_mut(&id) {
+                        view.pressed_keys.remove(&event.keystroke.key);
+                    }
+                }
+            }
+            return;
+        }
         let smart_input_selection = self
             .terminal
             .selection
@@ -113,6 +145,15 @@ impl NyaTermApp {
             return;
         }
         if self.handle_global_shortcut(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        if event.keystroke.modifiers.control
+            && !event.keystroke.modifiers.alt
+            && !event.keystroke.modifiers.platform
+            && event.keystroke.key.eq_ignore_ascii_case("c")
+            && self.cancel_active_terminal_zmodem(cx)
+        {
             cx.stop_propagation();
             return;
         }
@@ -541,7 +582,7 @@ impl NyaTermApp {
                         .font_weight(FontWeight(
                             self.settings.summary().terminal_font_weight as f32,
                         ))
-                        .text_size(px(self.settings.summary().terminal_font_size as f32))
+                        .text_size(px(self.effective_terminal_font_size() as f32))
                         .when(show_timestamps, |this| {
                             this.child(div().w(px(ts_w)).flex_none().child(labels.timestamp))
                         })
@@ -596,7 +637,7 @@ impl NyaTermApp {
                 cell_h,
                 palette,
                 terminal_font_family.clone(),
-                self.settings.summary().terminal_font_size as f32,
+                self.effective_terminal_font_size() as f32,
                 self.settings.summary().terminal_font_weight as f32,
                 self.settings.summary().terminal_font_weight_bold as f32,
             );
@@ -625,7 +666,7 @@ impl NyaTermApp {
                 cell_h,
                 palette,
                 terminal_font_family.clone(),
-                self.settings.summary().terminal_font_size as f32,
+                self.effective_terminal_font_size() as f32,
                 self.settings.summary().terminal_font_weight as f32,
                 self.settings.summary().terminal_font_weight_bold as f32,
             );
@@ -704,7 +745,18 @@ impl NyaTermApp {
             .metadata(&session_id)
             .map(|metadata| terminal_canvas_session_kind_label(&metadata.launch_config))
             .unwrap_or("Local");
-        let (drop_title, drop_hint) = nyaterm_core::terminal_drop_overlay_copy(drop_session_kind);
+        let (drop_title, drop_hint) = if matches!(drop_session_kind, "Local" | "local" | "LocalPty")
+        {
+            (
+                t!("terminal.dropOverlayTitleLocal"),
+                t!("terminal.dropOverlayHintLocal"),
+            )
+        } else {
+            (
+                t!("terminal.dropOverlayTitleUpload"),
+                t!("terminal.dropOverlayHintZmodem"),
+            )
+        };
         let context_menu_enabled = !session_id.is_empty()
             && self
                 .settings
@@ -1412,6 +1464,7 @@ fn terminal_canvas_session_kind_label(config: &SessionLaunchConfig) -> &'static 
     match config {
         SessionLaunchConfig::Local(_) => "Local",
         SessionLaunchConfig::Ssh(_) => "SSH",
+        SessionLaunchConfig::Et(_) => "ET",
         SessionLaunchConfig::Mosh(_) => "Mosh",
         SessionLaunchConfig::Telnet(config) if config.raw_tcp => "Raw TCP",
         SessionLaunchConfig::Telnet(_) => "Telnet",

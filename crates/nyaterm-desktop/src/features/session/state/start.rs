@@ -288,6 +288,10 @@ impl SessionStartFeatureState {
             return id.clone();
         }
         let (kind, ai_execution_profile) = match &connection.config {
+            ConnectionType::Et {
+                ai_execution_profile,
+                ..
+            } => (SessionKind::Et, *ai_execution_profile),
             ConnectionType::Mosh {
                 ai_execution_profile,
                 ..
@@ -316,8 +320,12 @@ impl SessionStartFeatureState {
                 ai_execution_profile,
                 ..
             } => (SessionKind::Serial, *ai_execution_profile),
-            ConnectionType::Adb { .. } => {
-                match options.android_view.unwrap_or(AndroidViewKind::Shell) {
+            ConnectionType::Adb { device, .. } => {
+                match options.android_view.unwrap_or(if device.is_mtp() {
+                    AndroidViewKind::Files
+                } else {
+                    AndroidViewKind::Shell
+                }) {
                     AndroidViewKind::Shell => (SessionKind::AdbShell, AiExecutionProfile::SendOnly),
                     AndroidViewKind::Files => (SessionKind::AdbFiles, AiExecutionProfile::Disabled),
                     AndroidViewKind::Screen => {

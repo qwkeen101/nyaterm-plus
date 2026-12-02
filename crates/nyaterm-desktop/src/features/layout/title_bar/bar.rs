@@ -606,6 +606,9 @@ impl NyaTermApp {
                     .transfer
                     .editor_tab_snapshot(&id)
                     .map(|document| ("icons/conn/file.svg", document.name.clone())),
+                WorkspaceTabId::Note(id) => {
+                    Some(("icons/notes.svg", self.note_tab_title(&id, cx).0))
+                }
                 WorkspaceTabId::Session(_) => None,
             };
             if let Some((icon, label)) = content {
@@ -975,7 +978,10 @@ impl NyaTermApp {
                     .session
                     .session_info(session_id)
                     .is_some_and(|session| {
-                        matches!(session.kind, SessionKind::Ssh | SessionKind::Mosh)
+                        matches!(
+                            session.kind,
+                            SessionKind::Ssh | SessionKind::Mosh | SessionKind::Et
+                        )
                     })
                 && let Some(endpoint) = self.session.endpoint(session_id)
             {
@@ -1173,6 +1179,7 @@ fn session_kind_label(kind: SessionKind) -> &'static str {
     match kind {
         SessionKind::LocalPty => "Local",
         SessionKind::Ssh | SessionKind::RawTcp => "SSH",
+        SessionKind::Et => "ET",
         SessionKind::Mosh => "Mosh",
         SessionKind::Telnet => "Telnet",
         SessionKind::Serial => "Serial",

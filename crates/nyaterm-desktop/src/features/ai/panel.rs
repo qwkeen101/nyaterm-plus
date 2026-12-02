@@ -18,7 +18,7 @@ use crate::features::capability_runtime::approvals::NativeCapabilityApproval;
 use crate::features::formatting::{group_ai_sessions_by_date, short_id};
 use crate::features::text_inputs::TextInputSetup;
 use crate::features::view_widgets::tab_menu_separator;
-use crate::models::{AiDetectedErrorState, NavItem, SettingsTab};
+use crate::models::{AiDetectedErrorState, SettingsTab};
 use crate::theme::ThemePalette;
 use crate::widgets::{small_button, svg_icon_button};
 
@@ -28,6 +28,7 @@ use crate::features::runtime_jobs::AiAgentStepView;
 mod actions;
 mod activity;
 mod approvals;
+pub(super) mod attachments;
 mod command_syntax;
 mod components;
 mod composer;
@@ -117,6 +118,8 @@ pub(in crate::features) struct AiPanelSnapshot {
     pub reasoning_menu_open: bool,
     pub discovery_index: usize,
     pub prompt_draft: String,
+    pub attachments: Arc<[super::state::attachments::DraftAttachment]>,
+    pub attachments_ready: bool,
     pub prompt_input: Entity<nyaterm_ui::NyaInputState>,
     /// Manual height floor dragged in from the composer's top edge; `0` is the
     /// content-driven default.
@@ -869,8 +872,7 @@ impl AiPanel {
                         .on_click(cx.listener(|panel, _, _, cx| {
                             panel.with_app(cx, |app, cx| {
                                 app.ai.close_discovery_menu();
-                                app.shell.set_settings_active_tab(SettingsTab::AiModels);
-                                app.open_page(NavItem::Settings, cx);
+                                app.open_settings_page(Some(SettingsTab::AiModels), cx);
                             });
                         }))
                         .child(t!("ai.models")),
@@ -1131,8 +1133,7 @@ impl AiPanel {
                         .hover(move |this| this.bg(rgb(palette.hover_fill(palette.success))))
                         .on_click(cx.listener(|panel, _, _, cx| {
                             panel.with_app(cx, |app, cx| {
-                                app.shell.set_settings_active_tab(SettingsTab::AiGeneral);
-                                app.open_page(NavItem::Settings, cx);
+                                app.open_settings_page(Some(SettingsTab::AiGeneral), cx);
                             });
                         }))
                         .child(t!("ai.setupAction")),

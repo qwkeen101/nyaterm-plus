@@ -123,6 +123,23 @@ impl NyaTermApp {
                     cx,
                 );
             }
+            SessionLaunchConfig::Et(config) => {
+                self.begin_background_session_start(
+                    format!("{} duplicate", config.ssh.name),
+                    SessionLaunchConfig::Et(config),
+                    metadata.source_connection_id.clone(),
+                    metadata.ai_execution_profile,
+                    SavedConnectionStartOptions {
+                        custom_name,
+                        tab_color: custom_color,
+                        after_session_id: Some(source_session_id),
+                        startup_command,
+                        workspace_split: workspace_split.clone(),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            }
             SessionLaunchConfig::Mosh(config) => {
                 self.begin_background_session_start(
                     format!("{} duplicate", config.ssh.name),
@@ -393,6 +410,7 @@ impl NyaTermApp {
             self.defer_transfer_panel_snapshot_flush(cx);
         }
         self.transfer.cancel_bulk_jobs_for_session(session_id);
+        self.clear_zmodem_session(session_id, cx);
         self.reconcile_bulk_transfer_jobs();
         self.session.remove_remote_file_service(session_id);
         let Some(update) = self.session.mark_session_disconnected(session_id) else {
@@ -560,6 +578,7 @@ impl NyaTermApp {
         self.session.start.clear_active_selection();
         let old_id = session_id;
         self.session.start.clear_reconnect_failure(&old_id);
+        self.session.notices.begin_reconnect(&old_id);
         let source_index = self
             .session
             .session_index(&old_id)
@@ -682,6 +701,29 @@ impl NyaTermApp {
                         tab_color: custom_color,
                         locked,
                         insert_index: Some(source_index),
+                        reconnect_session_id: Some(old_id.clone()),
+                        ..Default::default()
+                    },
+                    cx,
+                );
+            }
+            SessionLaunchConfig::Et(config) => {
+                self.begin_background_session_start(
+                    format!("{} reconnect", config.ssh.name),
+                    SessionLaunchConfig::Et(config),
+                    source_connection_id,
+                    ai_execution_profile,
+                    SavedConnectionStartOptions {
+                        custom_name,
+                        tab_color: custom_color,
+                        locked,
+                        insert_index: Some(source_index),
+                        startup_command: reconnect_cwd_command.map(|command| {
+                            crate::models::StartupCommandRequest {
+                                command,
+                                delay_ms: 0,
+                            }
+                        }),
                         reconnect_session_id: Some(old_id.clone()),
                         ..Default::default()
                     },

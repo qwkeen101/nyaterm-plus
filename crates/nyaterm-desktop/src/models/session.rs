@@ -99,6 +99,7 @@ impl StartupCommandAction {
 #[derive(Clone)]
 pub(crate) enum SessionLaunchConfig {
     Mosh(Box<nyaterm_transport::mosh::MoshSessionConfig>),
+    Et(Box<nyaterm_transport::et::EtSessionConfig>),
     AdbShell(AndroidSessionConfig),
     AdbFiles(AndroidSessionConfig),
     AdbScreen(AndroidSessionConfig),
@@ -154,10 +155,57 @@ pub(crate) struct AndroidSessionConfig {
     pub device: nyaterm_core::models::android::AdbDeviceSelector,
     pub directory: String,
     pub screen: nyaterm_core::models::android::AndroidScreenSettings,
-    pub binding: nyaterm_android::adb::client::DeviceBinding,
-    pub client: nyaterm_android::adb::client::AdbClient,
+    pub access: AndroidSessionAccess,
     pub cols: u16,
     pub rows: u16,
+}
+
+#[derive(Clone)]
+pub(crate) struct AdbSessionAccess {
+    pub binding: nyaterm_android::adb::client::DeviceBinding,
+    pub client: nyaterm_android::adb::client::AdbClient,
+}
+#[derive(Clone)]
+pub(crate) enum AndroidSessionAccess {
+    Adb(AdbSessionAccess),
+    Mtp(std::sync::Arc<nyaterm_files::mtp::MtpFileService>),
+    DetachedMtp { generation: u64 },
+}
+impl AndroidSessionConfig {
+    pub fn detach_mtp(&mut self) {
+        if self.is_mtp() {
+            self.access = AndroidSessionAccess::DetachedMtp {
+                generation: self.generation(),
+            };
+        }
+    }
+    pub fn adb(&self) -> Option<&AdbSessionAccess> {
+        if let AndroidSessionAccess::Adb(adb) = &self.access {
+            Some(adb)
+        } else {
+            None
+        }
+    }
+    pub fn adb_mut(&mut self) -> Option<&mut AdbSessionAccess> {
+        if let AndroidSessionAccess::Adb(adb) = &mut self.access {
+            Some(adb)
+        } else {
+            None
+        }
+    }
+    pub fn generation(&self) -> u64 {
+        match &self.access {
+            AndroidSessionAccess::Adb(adb) => adb.binding.generation,
+            AndroidSessionAccess::Mtp(service) => service.client.generation(),
+            AndroidSessionAccess::DetachedMtp { generation } => *generation,
+        }
+    }
+    pub fn is_mtp(&self) -> bool {
+        matches!(
+            self.access,
+            AndroidSessionAccess::Mtp(_) | AndroidSessionAccess::DetachedMtp { .. }
+        )
+    }
 }
 
 impl SessionLaunchConfig {
@@ -166,6 +214,8 @@ impl SessionLaunchConfig {
             (self, config),
             (Self::Local(_), ConnectionType::LocalTerminal { .. })
                 | (Self::Ssh(_), ConnectionType::Ssh { .. })
+                | (Self::Et(_), ConnectionType::Et { .. })
+                | (Self::Mosh(_), ConnectionType::Mosh { .. })
                 | (Self::Telnet(_), ConnectionType::Telnet { .. })
                 | (Self::Serial(_), ConnectionType::Serial { .. })
                 | (Self::Rdp(_), ConnectionType::Rdp { .. })
@@ -214,6 +264,7 @@ impl SessionLaunchConfig {
 
     pub(crate) fn encoding(&self) -> Option<&str> {
         match self {
+            Self::Et(config) => Some(&config.ssh.encoding),
             Self::Mosh(_) | Self::AdbShell(_) => Some("UTF-8"),
             Self::AdbFiles(_) | Self::AdbScreen(_) => None,
             Self::Local(config) => Some(&config.encoding),
@@ -243,7 +294,7 @@ pub(crate) enum QuickSwitchItem {
         endpoint: Option<(String, u16)>,
     },
     Connection {
-        connection: Box<SavedConnection>,
+        connection: std::sync::Arc<SavedConnection>,
         title: String,
         subtitle: String,
     },

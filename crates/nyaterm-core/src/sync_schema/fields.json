@@ -33,6 +33,7 @@
     "source": "models/connection.rs",
     "fields": {
       "mosh": "portable:mosh",
+      "et": "portable:et",
       "host": "portable:endpoint",
       "endpoint": "portable:endpoint",
       "settings": "local",
@@ -636,6 +637,9 @@
       "sort_order": "secret",
       "name": "secret",
       "username": "secret",
+      "auth_source": "secret",
+      "account_id": "secret",
+      "account_ids": "secret",
       "password": "secret",
       "username_prompt_regex": "secret",
       "password_prompt_regex": "secret",

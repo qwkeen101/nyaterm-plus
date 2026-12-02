@@ -39,6 +39,7 @@ fn session_start_focus_target(config: &ConnectionType) -> SessionStartFocusTarge
             SessionStartFocusTarget::RemoteDesktop
         }
         ConnectionType::Adb { .. }
+        | ConnectionType::Et { .. }
         | ConnectionType::Mosh { .. }
         | ConnectionType::Ssh { .. }
         | ConnectionType::LocalTerminal { .. }
@@ -53,6 +54,8 @@ pub(in crate::features) struct SshSessionConfigBuildContext {
     pub attempt: nyaterm_transport::connection_attempt::ConnectionAttempt,
     pub(in crate::features) store: StoreBlockingClient,
     pub(in crate::features) host_key_policy: String,
+    /// Connection tests may validate trust but never change it, including on jump hosts.
+    pub(in crate::features) persist_known_hosts: bool,
     pub(in crate::features) x11_display: String,
     pub(in crate::features) default_encoding: String,
     pub(in crate::features) keep_alive_interval_secs: u32,
@@ -72,7 +75,7 @@ impl SshSessionConfigBuildContext {
         connection: &SavedConnection,
         config: &mut nyaterm_remote_desktop::spice::protocol::SpiceSessionConfig,
     ) -> Result<Vec<Arc<nyaterm_transport::network_route::NetworkRoute>>, String> {
-        use nyaterm_transport::network_route::{NetworkRoute, NetworkRouteConfig};
+        use nyaterm_transport::network_route::NetworkRoute;
         self.attempt.check()?;
         if !connection
             .network
@@ -81,13 +84,6 @@ impl SshSessionConfigBuildContext {
         {
             return Ok(Vec::new());
         }
-        let jump = load_proxy_jump_config_with_context(self, connection, &mut Vec::new())?
-            .map(|jump| *jump);
-        let proxy = if jump.is_none() {
-            load_proxy_config_with_context(self, connection)?
-        } else {
-            None
-        };
         let endpoint = &config.endpoint;
         let proxy_target = endpoint
             .proxy
@@ -124,12 +120,11 @@ impl SshSessionConfigBuildContext {
                 index
             } else {
                 routes.push(
-                    NetworkRoute::start(NetworkRouteConfig {
-                        host: destination.0.clone(),
-                        port: destination.1,
-                        jump: jump.clone(),
-                        proxy: proxy.clone(),
-                    })
+                    NetworkRoute::start(self.network_route_config(
+                        connection,
+                        destination.0.clone(),
+                        destination.1,
+                    )?)
                     .map_err(|_| "could not prepare SPICE route")?,
                 );
                 destinations.push(destination);
@@ -162,6 +157,33 @@ impl SshSessionConfigBuildContext {
             None
         };
         self.attempt.check()
+    }
+
+    /// Resolve the same proxy/jump route the real session would use.
+    ///
+    /// Connection tests call this for non-SSH protocols so a configured route
+    /// is exercised instead of silently testing a direct connection.
+    pub(in crate::features) fn network_route_config(
+        &self,
+        connection: &SavedConnection,
+        host: String,
+        port: u16,
+    ) -> Result<nyaterm_transport::network_route::NetworkRouteConfig, String> {
+        self.attempt.check()?;
+        let jump = load_proxy_jump_config_with_context(self, connection, &mut Vec::new())?
+            .map(|jump| *jump);
+        let proxy = if jump.is_none() {
+            load_proxy_config_with_context(self, connection)?
+        } else {
+            None
+        };
+        self.attempt.check()?;
+        Ok(nyaterm_transport::network_route::NetworkRouteConfig {
+            host,
+            port,
+            proxy,
+            jump,
+        })
     }
 }
 
@@ -822,7 +844,11 @@ impl NyaTermApp {
                     cx,
                 );
             }
-            ConnectionType::Mosh {
+            ConnectionType::Et {
+                ai_execution_profile,
+                ..
+            }
+            | ConnectionType::Mosh {
                 ai_execution_profile,
                 ..
             }
@@ -1196,8 +1222,11 @@ impl NyaTermApp {
             suppress_serial_prompt: _,
             request_id,
         } = options;
+        let is_et = matches!(connection.config, ConnectionType::Et { .. });
         let is_mosh = matches!(connection.config, ConnectionType::Mosh { .. });
-        let kind = if is_mosh {
+        let kind = if is_et {
+            SessionKind::Et
+        } else if is_mosh {
             SessionKind::Mosh
         } else {
             SessionKind::Ssh
@@ -1262,6 +1291,21 @@ impl NyaTermApp {
             kind,
             session_start_tx,
             move || {
+                let et_settings = if is_et {
+                    let id = connection.id.clone();
+                    let fresh = build_context
+                        .store
+                        .request_fn(nyaterm_store::StoreDomain::Connections, move |store| {
+                            store.get_connection(&id)
+                        })
+                        .map_err(|error| error.to_string())?;
+                    match fresh.as_ref().unwrap_or(&connection).config.clone() {
+                        ConnectionType::Et { et, .. } => Some(et),
+                        _ => return Err("saved connection protocol changed".into()),
+                    }
+                } else {
+                    None
+                };
                 let mosh_settings = if is_mosh {
                     let id = connection.id.clone();
                     let fresh = build_context
@@ -1282,10 +1326,10 @@ impl NyaTermApp {
                     &mut Vec::new(),
                     &build_context,
                 )?;
-                if let Some(mode) = ssh_runtime_mode.filter(|_| !is_mosh) {
+                if let Some(mode) = ssh_runtime_mode.filter(|_| !is_mosh && !is_et) {
                     config.runtime_mode = mode;
                 }
-                if is_mosh {
+                if is_mosh || is_et {
                     config.runtime_mode =
                         nyaterm_core::models::ssh_runtime::SshRuntimeMode::Standard;
                 }
@@ -1298,15 +1342,32 @@ impl NyaTermApp {
                     config.pixel_width = geometry.pixel_width;
                     config.pixel_height = geometry.pixel_height;
                 }
-                if is_mosh {
+                if is_mosh || is_et {
                     config.deferred_pty = false;
                     config.terminal_shell_integration = false;
                     config.sftp.cwd_follow_mode = nyaterm_transport::SftpCwdFollowMode::Off;
-                    config.encoding = "UTF-8".into();
+                    if is_mosh {
+                        config.encoding = "UTF-8".into();
+                    }
                 }
                 let multiplex =
                     open_ssh_multiplex_handle(config.clone()).map_err(|error| error.to_string())?;
                 let connection = ssh_connections.register(multiplex_key, multiplex);
+                if let Some(settings) = et_settings {
+                    let et = nyaterm_transport::et::EtSessionConfig {
+                        ssh: config,
+                        settings,
+                    };
+                    let info = session_manager
+                        .create_et_session(et.clone(), connection.handle())
+                        .map_err(|error| error.to_string())?;
+                    return Ok(SessionStartSuccess::ssh(
+                        Arc::clone(&session_manager),
+                        info,
+                        connection,
+                        Some(SessionLaunchConfig::Et(Box::new(et))),
+                    ));
+                }
                 if let Some(settings) = mosh_settings {
                     let mosh = nyaterm_transport::mosh::MoshSessionConfig {
                         ssh: config,
@@ -1350,6 +1411,7 @@ impl NyaTermApp {
             attempt: Default::default(),
             store: self.store_blocking_client(),
             host_key_policy: self.settings.summary().host_key_policy.clone(),
+            persist_known_hosts: true,
             x11_display: self.settings.summary().x11_display.clone(),
             default_encoding: self.settings.summary().interaction_default_encoding.clone(),
             keep_alive_interval_secs,
@@ -1577,6 +1639,7 @@ pub(in crate::features) fn build_ssh_session_config_with_context(
             store: context.store.clone(),
             policy: context.host_key_policy.clone(),
             prompt_broker: context.host_key_prompts.clone(),
+            persist_known_hosts: context.persist_known_hosts,
         })),
         credential_provider: Some(Arc::new(
             context
@@ -1978,6 +2041,7 @@ mod tests {
             attempt: Default::default(),
             store: store.clone(),
             host_key_policy: "accept".to_string(),
+            persist_known_hosts: true,
             x11_display: String::new(),
             default_encoding: "UTF-8".to_string(),
             terminal_shell_integration: true,
@@ -1989,6 +2053,119 @@ mod tests {
             security_keys: Default::default(),
             otp_provider: Arc::new(NativeOtpProvider::new(store)),
         }
+    }
+
+    #[test]
+    fn connection_test_trust_is_read_only_for_every_protocol_and_jump_level() {
+        use nyaterm_transport::{SshHostKey, SshHostKeyDecision, TelnetSessionConfig};
+        let dir = unique_temp_dir("test-route-trust");
+        let mut context = test_ssh_build_context(dir.path());
+        context.persist_known_hosts = false;
+        for (id, next) in [("jump-a", Some("jump-b")), ("jump-b", None)] {
+            let connection: SavedConnection = serde_json::from_value(serde_json::json!({
+                "id":id, "name":id, "type":"ssh", "host":id, "username":"user",
+                "auth":{"mode":"none"}, "network":{"proxy_jump_id":next}
+            }))
+            .unwrap();
+            context
+                .store
+                .request_mutation_fn(StoreDomain::Connections, move |store| {
+                    store.save_connection(&connection)
+                })
+                .unwrap();
+        }
+        // A stored key must not be replaced, and a new host must not be inserted.
+        context
+            .store
+            .request_mutation_fn(StoreDomain::Security, |store| {
+                store.upsert_known_host("jump-a ssh-ed25519 AAAA")
+            })
+            .unwrap();
+        let before = context
+            .store
+            .request_fn(StoreDomain::Security, |store| {
+                store.render_known_hosts_export()
+            })
+            .unwrap();
+        for protocol in ["ssh", "mosh", "telnet", "rdp", "vnc", "spice"] {
+            let connection: SavedConnection = serde_json::from_value(serde_json::json!({
+                "id":"draft", "name":"draft", "type":protocol, "host":"destination",
+                "endpoint":{"host":"destination", "port":5900},
+                "username":"user", "auth":{"mode":"none"}, "network":{"proxy_jump_id":"jump-a"}
+            }))
+            .unwrap();
+            let config = if matches!(protocol, "ssh" | "mosh") {
+                context.build_config(&connection).unwrap()
+            } else if protocol == "telnet" {
+                let mut telnet = TelnetSessionConfig::default();
+                context
+                    .prepare_telnet_network(&connection, &mut telnet)
+                    .unwrap();
+                *telnet.proxy_jump.unwrap()
+            } else {
+                // Both SPICE's enabled transports and RDP/VNC use this route builder.
+                context
+                    .network_route_config(&connection, "destination".into(), 3389)
+                    .unwrap()
+                    .jump
+                    .unwrap()
+            };
+            let mut current = Some(&config);
+            while let Some(config) = current {
+                let key = SshHostKey {
+                    host: config.host.clone(),
+                    port: config.port,
+                    host_identifier: config.host.clone(),
+                    key_type: "ssh-ed25519".into(),
+                    key_base64: "BBBB".into(),
+                    fingerprint: "test-fingerprint".into(),
+                };
+                assert_eq!(
+                    config
+                        .host_key_verifier
+                        .as_ref()
+                        .unwrap()
+                        .verify(&key)
+                        .unwrap(),
+                    SshHostKeyDecision::Accept
+                );
+                current = config.proxy_jump.as_deref();
+            }
+        }
+        let after = context
+            .store
+            .request_fn(StoreDomain::Security, |store| {
+                store.render_known_hosts_export()
+            })
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(before).unwrap(),
+            serde_json::to_value(after).unwrap()
+        );
+        // The ordinary connection path still persists trust.
+        context.persist_known_hosts = true;
+        let connection: SavedConnection = serde_json::from_value(serde_json::json!({"id":"ordinary", "name":"ordinary", "type":"ssh", "host":"ordinary", "auth":{"mode":"none"}})).unwrap();
+        let config = context.build_config(&connection).unwrap();
+        let key = SshHostKey {
+            host: "ordinary".into(),
+            port: 22,
+            host_identifier: "ordinary".into(),
+            key_type: "ssh-ed25519".into(),
+            key_base64: "BBBB".into(),
+            fingerprint: "test".into(),
+        };
+        config.host_key_verifier.unwrap().verify(&key).unwrap();
+        assert!(matches!(
+            context
+                .store
+                .request_fn(StoreDomain::Security, |store| store.check_known_host(
+                    "ordinary",
+                    "ssh-ed25519",
+                    "BBBB"
+                ))
+                .unwrap(),
+            nyaterm_store::KnownHostCheck::Match
+        ));
     }
 
     #[test]
@@ -2409,7 +2586,7 @@ mod tests {
                 store.save_connection(&jump)
             })
             .unwrap();
-        for kind in ["ssh", "mosh"] {
+        for kind in ["ssh", "mosh", "et"] {
             let saved: SavedConnection = serde_json::from_value(serde_json::json!({
                 "id":"target-policy", "name":"Target", "type":kind, "host":"target.example.test", "username":"test",
                 "auth":{"mode":"agent"}, "auth_agent_policy":target_policy,
@@ -2425,6 +2602,9 @@ mod tests {
             let mut stale = saved;
             match &mut stale.config {
                 ConnectionType::Ssh {
+                    auth_agent_policy, ..
+                }
+                | ConnectionType::Et {
                     auth_agent_policy, ..
                 }
                 | ConnectionType::Mosh {

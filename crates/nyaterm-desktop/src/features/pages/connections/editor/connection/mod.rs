@@ -18,6 +18,7 @@ pub(in crate::features::pages::connections) use groups::ordered_connection_group
 use crate::models::ConnectionEditorFocusTarget;
 mod android;
 mod authentication;
+mod et;
 mod ftp;
 mod layout;
 mod local;
@@ -172,7 +173,8 @@ impl NyaTermApp {
         }
         self.connection_state
             .ensure_editor_forwarding_endpoint_fields(cx);
-        self.connection_state.sync_editor_password_input(cx);
+        self.connection_state
+            .sync_editor_password_input_for_render(cx);
         let password_disabled =
             editor.kind == ConnectionKindTab::Vnc && editor.vnc_security.mode == "none";
         if let Some(input) = self
@@ -262,7 +264,10 @@ impl NyaTermApp {
             .filter(|_| {
                 matches!(
                     editor.kind,
-                    ConnectionKindTab::Mosh | ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
+                    ConnectionKindTab::Et
+                        | ConnectionKindTab::Mosh
+                        | ConnectionKindTab::Ssh
+                        | ConnectionKindTab::Telnet
                 )
             })
             .or(editor.password_id.as_ref())
@@ -342,7 +347,10 @@ impl NyaTermApp {
             options::ssh_key_choices(self.security.ssh_keys(), editor.key_id.as_deref());
         let password_selected = if matches!(
             editor.kind,
-            ConnectionKindTab::Mosh | ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
+            ConnectionKindTab::Et
+                | ConnectionKindTab::Mosh
+                | ConnectionKindTab::Ssh
+                | ConnectionKindTab::Telnet
         ) {
             editor.account_id.as_deref()
         } else {
@@ -350,7 +358,10 @@ impl NyaTermApp {
         };
         let password_reference = if matches!(
             editor.kind,
-            ConnectionKindTab::Mosh | ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
+            ConnectionKindTab::Et
+                | ConnectionKindTab::Mosh
+                | ConnectionKindTab::Ssh
+                | ConnectionKindTab::Telnet
         ) {
             editor.account_id.as_ref()
         } else {
@@ -707,7 +718,10 @@ impl NyaTermApp {
             .editor_anchor(ConnectionEditorFocusTarget::Heading);
         let account_id = if matches!(
             editor.kind,
-            ConnectionKindTab::Mosh | ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
+            ConnectionKindTab::Et
+                | ConnectionKindTab::Mosh
+                | ConnectionKindTab::Ssh
+                | ConnectionKindTab::Telnet
         ) {
             editor.account_id.as_deref()
         } else {
@@ -733,6 +747,12 @@ impl NyaTermApp {
         let credential_overlay = self.connection_state.editor_credential_overlay();
         let baud_popover_open = self.connection_state.editor_baud_popover_is_open();
         let save_enabled = !self.connection_state.editor_save_in_flight();
+        let test_running = self.connection_state.editor_test_in_flight();
+        let test_supported = !editor.defaults_mode
+            && crate::features::connections::connection_kind_supports_test(editor.kind);
+        let test_enabled = test_supported && save_enabled && !test_running;
+        let test_disabled_reason =
+            (!test_supported).then(|| t!("dialog.testConnectionUnavailable").to_string());
         let width = if native_window {
             viewport.0
         } else {
@@ -1168,6 +1188,8 @@ impl NyaTermApp {
                     section: editor.section,
                     defaults_mode: editor.defaults_mode,
                     save_enabled,
+                    test_enabled,
+                    test_running,
                 },
                 title,
                 content: content.into_any_element(),
@@ -1181,6 +1203,7 @@ impl NyaTermApp {
                 protocol_select,
                 protocol_kinds,
                 validation_error: editor.error.clone(),
+                test_disabled_reason,
             },
             cx,
         );
@@ -1364,6 +1387,14 @@ impl layout::EditorFrameHost for NyaTermApp {
 
     fn editor_frame_save(&mut self, window: &mut gpui::Window, cx: &mut gpui::Context<Self>) {
         self.save_connection_editor(window, cx);
+    }
+
+    fn editor_frame_test_connection(
+        &mut self,
+        window: &mut gpui::Window,
+        cx: &mut gpui::Context<Self>,
+    ) {
+        self.test_connection_editor(window, cx);
     }
 
     fn editor_frame_cancel(&mut self, _window: &mut gpui::Window, cx: &mut gpui::Context<Self>) {

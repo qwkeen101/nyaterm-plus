@@ -5,6 +5,7 @@ pub(in crate::features) enum TabSessionCapability {
     Local,
     Ssh,
     Mosh,
+    Et,
     Telnet,
     Serial,
     Rdp,
@@ -12,12 +13,14 @@ pub(in crate::features) enum TabSessionCapability {
     Spice,
     AdbShell,
     AdbView,
+    MtpFiles,
 }
 
 impl TabSessionCapability {
     pub(in crate::features) fn from_launch_config(config: &SessionLaunchConfig) -> Self {
         match config {
             SessionLaunchConfig::Local(_) => Self::Local,
+            SessionLaunchConfig::Et(_) => Self::Et,
             SessionLaunchConfig::Mosh(_) => Self::Mosh,
             SessionLaunchConfig::Ssh(_) => Self::Ssh,
             SessionLaunchConfig::Telnet(_) => Self::Telnet,
@@ -26,6 +29,7 @@ impl TabSessionCapability {
             SessionLaunchConfig::Vnc(_) => Self::Vnc,
             SessionLaunchConfig::Spice(_) => Self::Spice,
             SessionLaunchConfig::AdbShell(_) => Self::AdbShell,
+            SessionLaunchConfig::AdbFiles(config) if config.is_mtp() => Self::MtpFiles,
             SessionLaunchConfig::AdbFiles(_) | SessionLaunchConfig::AdbScreen(_) => Self::AdbView,
             SessionLaunchConfig::Ftp(_) => Self::AdbView,
         }
@@ -34,7 +38,13 @@ impl TabSessionCapability {
     pub(in crate::features) fn supports_terminal_actions(self) -> bool {
         matches!(
             self,
-            Self::Local | Self::Mosh | Self::Ssh | Self::Telnet | Self::Serial | Self::AdbShell
+            Self::Local
+                | Self::Et
+                | Self::Mosh
+                | Self::Ssh
+                | Self::Telnet
+                | Self::Serial
+                | Self::AdbShell
         )
     }
 }
@@ -102,14 +112,26 @@ impl TabActionPolicy {
                 && input.has_copyable_ssh_host,
             session_spawn: supports_terminal_actions,
             ssh_multiplex: input.session == TabSessionCapability::Ssh,
-            reconnect: supports_terminal_actions || input.session == TabSessionCapability::AdbView,
-            disconnect: supports_terminal_actions || input.session == TabSessionCapability::AdbView,
+            reconnect: supports_terminal_actions
+                || matches!(
+                    input.session,
+                    TabSessionCapability::AdbView | TabSessionCapability::MtpFiles
+                ),
+            disconnect: supports_terminal_actions
+                || matches!(
+                    input.session,
+                    TabSessionCapability::AdbView | TabSessionCapability::MtpFiles
+                ),
             ai: supports_terminal_actions,
             android_screen: matches!(
                 input.session,
                 TabSessionCapability::AdbShell | TabSessionCapability::AdbView
             ),
-            split: supports_terminal_actions || input.session == TabSessionCapability::AdbView,
+            split: supports_terminal_actions
+                || matches!(
+                    input.session,
+                    TabSessionCapability::AdbView | TabSessionCapability::MtpFiles
+                ),
             session_info: input.has_source_connection,
         };
         let availability = TabActionAvailability {

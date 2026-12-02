@@ -1,3 +1,7 @@
+pub(crate) use nyaterm_core::connection_list::{
+    ConnectionGroupEditorMode, ConnectionGroupEditorState, ConnectionSortMode,
+};
+pub(crate) mod et;
 pub(crate) mod mosh;
 pub(crate) mod spice;
 
@@ -113,6 +117,9 @@ pub(crate) enum ConnectionEditorCredentialOverlay {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum ConnectionEditorField {
+    EtServerPath,
+    EtTcpHost,
+    EtTcpPort,
     MoshServerPath,
     MoshUdpHost,
     MoshPortStart,
@@ -181,7 +188,10 @@ impl ConnectionEditorField {
             Self::AndroidMaxSize | Self::AndroidFps | Self::AndroidBitRate => {
                 ConnectionEditorSection::AndroidScreen
             }
-            Self::MoshServerPath
+            Self::EtServerPath
+            | Self::EtTcpHost
+            | Self::EtTcpPort
+            | Self::MoshServerPath
             | Self::MoshUdpHost
             | Self::MoshPortStart
             | Self::MoshPortEnd
@@ -316,10 +326,13 @@ pub(crate) fn serial_session_title(
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ConnectionEditorState {
     pub(crate) mosh: mosh::MoshEditorDraft,
+    pub(crate) et: et::EtEditorDraft,
     /// "Default session settings" mode: the same editor surface minus the
     /// basic-info tab, saving reusable parameters instead of a connection.
     pub(crate) defaults_mode: bool,
     pub(crate) android_usb: bool,
+    pub(crate) android_mtp: bool,
+    pub(crate) android_unsupported: bool,
     pub(crate) android_screen: nyaterm_core::models::android::AndroidScreenSettings,
     pub(crate) id: Option<String>,
     pub(crate) kind: ConnectionKindTab,
@@ -489,7 +502,7 @@ impl ConnectionEditorState {
         self.host = source.host.clone();
         self.username = source.username.clone();
         let standard_port = match source.kind {
-            ConnectionKindTab::Mosh | ConnectionKindTab::Ssh => "22",
+            ConnectionKindTab::Et | ConnectionKindTab::Mosh | ConnectionKindTab::Ssh => "22",
             ConnectionKindTab::Telnet => "23",
             ConnectionKindTab::Rdp => "3389",
             ConnectionKindTab::Vnc => "5900",
@@ -603,21 +616,6 @@ pub(crate) enum ConnectionListContextTarget {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ConnectionGroupEditorMode {
-    Create,
-    Rename,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ConnectionGroupEditorState {
-    pub(crate) mode: ConnectionGroupEditorMode,
-    pub(crate) id: Option<String>,
-    pub(crate) name: String,
-    pub(crate) parent_id: Option<String>,
-    pub(crate) error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ActionLinkMenuAction {
     pub(crate) id: String,
     pub(crate) label: String,
@@ -676,7 +674,10 @@ pub(crate) use nyaterm_core::credential_autofill::matching::{
 
 pub(crate) fn credential_autofill_target_display_name(target: &CredentialAutofillTarget) -> String {
     match target {
-        CredentialAutofillTarget::Vault(credential) => credential.name.clone(),
+        CredentialAutofillTarget::Vault(credential) => match &credential.account_name {
+            Some(account) => format!("{} · {}", credential.name, account),
+            None => credential.name.clone(),
+        },
         CredentialAutofillTarget::Otp(otp) => {
             if otp.issuer.trim().is_empty() {
                 otp.username.clone()
@@ -923,47 +924,6 @@ mod credential_autofill_match_tests {
                 if key.request_id == 3 && key.session_id == "s2"
         ));
         assert!(queue.try_recv().is_none());
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ConnectionSortMode {
-    Default,
-    NameAsc,
-    NameDesc,
-}
-
-impl ConnectionSortMode {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Default => "Default",
-            Self::NameAsc => "Name A-Z",
-            Self::NameDesc => "Name Z-A",
-        }
-    }
-
-    pub(crate) fn from_setting(value: &str) -> Self {
-        match value.trim() {
-            "name-asc" => Self::NameAsc,
-            "name-desc" => Self::NameDesc,
-            _ => Self::Default,
-        }
-    }
-
-    pub(crate) fn persistence_id(self) -> &'static str {
-        match self {
-            Self::Default => "default",
-            Self::NameAsc => "name-asc",
-            Self::NameDesc => "name-desc",
-        }
-    }
-
-    pub(crate) fn next(self) -> Self {
-        match self {
-            Self::Default => Self::NameAsc,
-            Self::NameAsc => Self::NameDesc,
-            Self::NameDesc => Self::Default,
-        }
     }
 }
 

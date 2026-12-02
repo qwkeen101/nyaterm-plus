@@ -63,6 +63,33 @@ fn frame_color_query_replies(pipeline: &TerminalFramePipeline, session_id: &str)
 }
 
 #[test]
+fn graphics_synchronized_frame_keeps_worker_snapshots_unchanged_until_end() {
+    let pipeline = TerminalFramePipeline::default();
+    let snapshot_after = |bytes: &[u8]| {
+        pipeline.submit_output("sync", bytes.to_vec(), "UTF-8", 1000);
+        pipeline.finish_pending_output().unwrap();
+        pipeline
+            .take_events_for_transfer(&["sync".into()])
+            .into_iter()
+            .filter_map(|event| match event {
+                TerminalFrameEvent::Output(frame) => frame.snapshot,
+                _ => None,
+            })
+            .next_back()
+            .unwrap()
+    };
+    let old = snapshot_after(b"old");
+    let pending =
+        snapshot_after(b"\x1b[?2026h\rnew\x1b_Ga=T,f=24,s=1,v=1,c=2,r=2,C=1,q=2;/wAA\x1b\\");
+    assert_eq!(pending, old);
+    assert_eq!(snapshot_after(b" later"), old);
+    let committed = snapshot_after(b"\x1b[?2026l");
+    assert_eq!(committed.rows()[0].text, "new later");
+    assert_eq!(committed.images.len(), 1);
+    assert_eq!((committed.images[0].row, committed.images[0].col), (0, 3));
+}
+
+#[test]
 fn fallback_submission_publishes_background_without_navigation_and_preserves_output_order() {
     use nyaterm_core::terminal::input_tracker::TerminalInputState;
     use nyaterm_terminal::command_navigation::command_submission_evidence;
@@ -2984,6 +3011,7 @@ fn synthetic_command_blocks_preserve_order_without_recording_or_output_observers
         ExistingFileBehavior, RecordingContext, RecordingMode, RecordingProfile,
         RecordingRotationPolicy,
     };
+    use nyaterm_terminal::local_progress::{LocalProgressCommand, LocalProgressFrame};
     let directory =
         nyaterm_core::test_support::TestTempDir::new("nyaterm-synthetic-frame-recording");
     let path = directory.path().join("session.log");
@@ -3022,6 +3050,22 @@ fn synthetic_command_blocks_preserve_order_without_recording_or_output_observers
         .unwrap();
     let mut pipeline = TerminalFramePipeline::spawn(writer.clone());
     pipeline.submit_output("s1", b"before\r\n".to_vec(), "UTF-8", 1000);
+    let frame = LocalProgressFrame {
+        title: "Local progress fixture".into(),
+        amount: "1 MB".into(),
+        ratio: Some(0.5),
+        elapsed_secs: 1,
+        speed: "1 MB/s".into(),
+        status: String::new(),
+    };
+    pipeline.submit_local_progress(
+        "s1".into(),
+        LocalProgressCommand::Begin {
+            id: 1,
+            frame: frame.clone(),
+        },
+    );
+    pipeline.submit_local_progress("s1".into(), LocalProgressCommand::Finish { id: 1, frame });
     pipeline.submit_synthetic_output(
         "s1".into(),
         "\x1b[35mAI synthetic fixture\x1b[0m\r\n".into(),
@@ -3031,6 +3075,8 @@ fn synthetic_command_blocks_preserve_order_without_recording_or_output_observers
         .unwrap()
         .unwrap();
     assert!(text.find("before").unwrap() < text.find("AI synthetic fixture").unwrap());
+    assert!(text.find("before").unwrap() < text.find("Local progress fixture").unwrap());
+    assert!(text.find("Local progress fixture").unwrap() < text.find("after").unwrap());
     assert!(text.find("AI synthetic fixture").unwrap() < text.find("after").unwrap());
     let mut events = VecDeque::new();
     pipeline.drain_events_into(&mut events, usize::MAX);
@@ -3042,12 +3088,15 @@ fn synthetic_command_blocks_preserve_order_without_recording_or_output_observers
     for event in events {
         if let TerminalFrameEvent::Output(frame) = event {
             assert!(!frame.visible_text.contains("AI synthetic fixture"));
+            assert!(!frame.visible_text.contains("Local progress fixture"));
+            assert!(frame.effects.pty_write.is_empty());
         }
     }
     writer.stop("s1".into()).unwrap();
     let transcript = std::fs::read_to_string(path).unwrap();
     assert!(transcript.contains("before") && transcript.contains("after"));
     assert!(!transcript.contains("AI synthetic fixture"));
+    assert!(!transcript.contains("Local progress fixture"));
     pipeline.shutdown();
     recording.shutdown();
 }

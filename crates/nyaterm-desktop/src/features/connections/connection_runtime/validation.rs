@@ -160,10 +160,18 @@ impl ConnectionEditorValidationError {
             _ => {}
         }
         let field = match self {
+            ConnectionEditorValidationError::EtInvalid("Invalid ET TCP port") => {
+                ConnectionEditorField::EtTcpPort
+            }
+            ConnectionEditorValidationError::EtInvalid("Invalid ET host") => {
+                ConnectionEditorField::EtTcpHost
+            }
+            ConnectionEditorValidationError::EtInvalid(_) => ConnectionEditorField::EtServerPath,
             ConnectionEditorValidationError::MoshInvalid(_) => {
                 ConnectionEditorField::MoshServerPath
             }
-            ConnectionEditorValidationError::AndroidDeviceRequired
+            ConnectionEditorValidationError::AndroidUnsupported
+            | ConnectionEditorValidationError::AndroidDeviceRequired
             | ConnectionEditorValidationError::AndroidHostInvalid
             | ConnectionEditorValidationError::HostRequired
             | ConnectionEditorValidationError::RdpMstscHostInvalid => ConnectionEditorField::Host,
@@ -234,7 +242,10 @@ impl ConnectionEditorValidationError {
             ConnectionEditorField::Username
                 if matches!(
                     editor.kind,
-                    ConnectionKindTab::Mosh | ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
+                    ConnectionKindTab::Et
+                        | ConnectionKindTab::Mosh
+                        | ConnectionKindTab::Ssh
+                        | ConnectionKindTab::Telnet
                 ) && editor.username_source
                     == nyaterm_core::ConnectionUsernameSource::Account
                     && editor.account_id.is_some() =>
@@ -244,7 +255,10 @@ impl ConnectionEditorValidationError {
             _ if matches!(self, Self::MissingAccount) => ConnectionEditorFocusTarget::Select(
                 if matches!(
                     editor.kind,
-                    ConnectionKindTab::Mosh | ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
+                    ConnectionKindTab::Et
+                        | ConnectionKindTab::Mosh
+                        | ConnectionKindTab::Ssh
+                        | ConnectionKindTab::Telnet
                 ) {
                     ConnectionEditorSelect::Account
                 } else {

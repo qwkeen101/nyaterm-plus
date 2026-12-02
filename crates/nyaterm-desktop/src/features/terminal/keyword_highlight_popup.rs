@@ -176,22 +176,6 @@ impl PopupColorPickerControls {
     }
 }
 
-/// Whether the relative order of rules changed (pure additions/removals do
-/// not count). Used so reordering participates in the dirty state and save.
-fn order_changed(base: &[KeywordHighlightRule], draft: &[KeywordHighlightRule]) -> bool {
-    let base_ids: Vec<&str> = base
-        .iter()
-        .map(|r| r.id.as_str())
-        .filter(|id| draft.iter().any(|r| r.id == *id))
-        .collect();
-    let draft_ids: Vec<&str> = draft
-        .iter()
-        .map(|r| r.id.as_str())
-        .filter(|id| base.iter().any(|r| r.id == *id))
-        .collect();
-    base_ids != draft_ids
-}
-
 /// Apply the draft's ordering to a merged rule set. Rules added concurrently
 /// (absent from the draft) keep their relative order at the end.
 fn reorder_merged(
@@ -549,9 +533,7 @@ impl KeywordHighlightWindow {
     /// Global edits and session inputs still awaiting acceptance need a close guard.
     /// Valid session edits have already been applied and are not rolled back.
     fn dirty(&self) -> bool {
-        self.indexes[1].dirty()
-            || order_changed(&self.base_global, &self.global)
-            || self.session_validation.has_unapplied()
+        self.indexes[1].dirty() || self.session_validation.has_unapplied()
     }
 
     fn dirty_ids(&self) -> HashSet<String> {
@@ -732,6 +714,13 @@ impl KeywordHighlightWindow {
                 )
                 .to_string()
             })
+    }
+
+    /// The validation message for the rule being edited. The pattern box shows
+    /// a single flattened line and keeps the original multiline text in a
+    /// tooltip, so a long regex diagnostic never pushes the form around.
+    fn editor_error(&self) -> Option<String> {
+        self.session_error().or_else(|| self.error.clone())
     }
 
     fn start_session_validation(
@@ -946,10 +935,7 @@ impl KeywordHighlightWindow {
         if self.saving {
             return;
         }
-        if from_scope != to_scope {
-            return;
-        }
-        if Some(&from_id) == to_id.as_ref() {
+        if from_scope != to_scope || Some(&from_id) == to_id.as_ref() {
             return;
         }
         let source = self
@@ -981,9 +967,6 @@ impl KeywordHighlightWindow {
         self.selected = Some(from_id.clone());
         self.detail = true;
         self.after_change(from_scope, &from_id, cx);
-        if from_scope != to_scope {
-            self.after_change(to_scope, &from_id, cx);
-        }
         self.seed_inputs(cx);
         cx.notify();
     }
@@ -1211,7 +1194,7 @@ impl KeywordHighlightWindow {
                 return;
             }
         };
-        if order_changed(&self.base_global, &self.global) {
+        if self.indexes[1].order_changed() {
             global = reorder_merged(global, &self.global);
         }
         let mut config = root.settings.keyword_config().clone();
@@ -1497,7 +1480,7 @@ impl KeywordHighlightWindow {
                 )
                 .child({
                     let editor = cx.entity().downgrade();
-                    NyaInputShell::new("keyword-field-1", &self.inputs[1])
+                    let mut patterns = NyaInputShell::new("keyword-field-1", &self.inputs[1])
                         .multi_line()
                         .height(px(104.))
                         .bottom_right(keyword_match_option_toggles(
@@ -1516,7 +1499,15 @@ impl KeywordHighlightWindow {
                                         .ok();
                                 },
                             ),
-                        ))
+                        ));
+                    if let Some(error) = self.editor_error() {
+                        patterns = patterns.bottom_left(pattern_error_notice(
+                            palette,
+                            "keyword-pattern-error-inline",
+                            error,
+                        ));
+                    }
+                    patterns
                 }),
         );
         let mut palettes = div().flex().flex_shrink_0().items_stretch().gap_3();
@@ -1760,8 +1751,10 @@ impl Render for KeywordHighlightWindow {
             .border_t_1()
             .border_color(rgb(palette.border))
             .items_center()
-            .justify_between()
             .flex_none()
+            // The help icon is a fixed-width sibling of the flexible leading
+            // area, so a narrow window can never squeeze it out of view.
+            .child(rule_hints_help(palette))
             .child(footer_leading)
             .child(actions);
         let title = t!("terminalCtx.keywordHighlightTitle").to_string();
@@ -1790,21 +1783,15 @@ impl Render for KeywordHighlightWindow {
                     .when(!self.session_alive, |d| {
                         d.child(t!("terminalCtx.ruleSessionClosed"))
                     })
-                    .when_some(
-                        self.session_error().or_else(|| self.error.clone()),
-                        |d, error| {
-                            d.child(
-                                div()
-                                    .w_full()
-                                    .min_w_0()
-                                    .max_h(px(96.))
-                                    .flex_shrink_0()
-                                    .overflow_y_scrollbar()
-                                    .text_color(rgb(palette.danger))
-                                    .child(error),
-                            )
-                        },
-                    )
+                    .when(!(wide || self.detail), |d| {
+                        d.when_some(self.editor_error(), |d, error| {
+                            d.child(pattern_error_notice(
+                                palette,
+                                "keyword-pattern-error-banner",
+                                error,
+                            ))
+                        })
+                    })
                     .child(body)
                     .child(footer),
             )
@@ -1936,6 +1923,37 @@ fn popup_footer_button(
         .on_click(on_click)
 }
 
+/// A single-line validation notice. The full diagnostic stays in a tooltip so
+/// a long regex error neither wraps nor pushes the form layout around.
+///
+/// The caller passes the id because the notice appears either inside the
+/// pattern box or above the list, and tooltip hover state is tracked per id.
+fn pattern_error_notice(
+    palette: ThemePalette,
+    id: &'static str,
+    error: String,
+) -> impl IntoElement {
+    let flat = error.split_whitespace().collect::<Vec<_>>().join(" ");
+    div()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .text_xs()
+        .truncate()
+        .text_color(rgb(palette.danger))
+        .tooltip(move |window, cx| {
+            let text = error.clone();
+            NyaTooltip::element(move |_, _| {
+                div()
+                    .max_w(px(320.))
+                    .whitespace_normal()
+                    .child(text.clone())
+            })
+            .build(window, cx)
+        })
+        .child(flat)
+}
+
 /// Warning notice shown next to the cancel button when a close attempt would
 /// drop unsaved edits. Clicking it discards the draft and closes the window.
 fn unsaved_changes_notice(
@@ -2011,11 +2029,48 @@ fn popup_icon_button(
         .when(!enabled, |this| this.opacity(0.4))
 }
 
+/// Lower-left help icon. Hovering reveals the fixed rule-list hints without
+/// spending footer width on three always-visible lines.
+fn rule_hints_help(palette: ThemePalette) -> impl IntoElement {
+    let idle = palette.text;
+    let hover_bg = rgba((palette.hover << 8) | 0x40);
+    div()
+        .id("keyword-rule-hints")
+        .size(px(24.))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .text_color(rgb(idle))
+        .cursor_pointer()
+        .hover(move |this| this.bg(hover_bg))
+        .tooltip(move |window, cx| {
+            NyaTooltip::element(move |_, _| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .max_w(px(320.))
+                    .whitespace_normal()
+                    .child(div().child(t!("terminalCtx.ruleHintPriority").to_string()))
+                    .child(div().child(t!("terminalCtx.ruleHintShortcuts").to_string()))
+                    .child(div().child(t!("terminalCtx.ruleHintDrag").to_string()))
+            })
+            .build(window, cx)
+        })
+        .child(
+            NyaIcon::new(IconName::CircleQuestionMark)
+                .size(px(16.))
+                .text_color(rgb(idle)),
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         KeywordHighlightWindow, KeywordMatchOption, RuleScope, merge_rules, new_popup_rule,
-        order_changed, prefill_rule_from_text,
+        prefill_rule_from_text,
     };
     use crate::features::NyaTermApp;
     use crate::features::test_support::app_with_visible_local_session;
@@ -2051,6 +2106,21 @@ mod tests {
         });
         settle_session(cx);
         editor
+    }
+
+    /// Build an editor over a fresh app whose global rules are `global` and
+    /// whose session starts empty.
+    fn editor_with_global_rules(
+        cx: &mut TestAppContext,
+        dir: &TestConfigDir,
+        prefill: &str,
+        global: Vec<super::KeywordHighlightRule>,
+    ) -> gpui::Entity<KeywordHighlightWindow> {
+        let app = app_with_visible_local_session(cx, dir.path(), "local");
+        app.update(cx, |app, _| {
+            app.settings.replace_keyword_highlight_rules(global)
+        });
+        editor_for(cx, app, "local", prefill)
     }
 
     fn settle_session(cx: &mut TestAppContext) {
@@ -2420,53 +2490,118 @@ mod tests {
     }
 
     #[test]
-    fn cross_group_moves_leave_both_draft_and_applied_rules_unchanged() {
+    fn cross_group_drags_preserve_drafts_and_applied_rules() {
         preload_catalog();
         for prefill in ["", "ERROR"] {
-            let dir = TestConfigDir::new("nyaterm-highlight-reject-cross-group");
-            let mut cx = TestAppContext::single();
-            let _cleanup = TestAppCleanup::new(&cx);
-            let app = app_with_visible_local_session(&mut cx, dir.path(), "local");
-            let mut global = new_popup_rule();
-            global.id = "global-a".into();
-            app.update(&mut cx, |app, _| {
-                app.settings
-                    .replace_keyword_highlight_rules(vec![global.clone()])
-            });
-            let editor = editor_for(&mut cx, app.clone(), "local", prefill);
-            editor.update(&mut cx, |editor, cx| {
-                let before = editor.session.clone();
-                editor.move_rule(
-                    RuleScope::Global,
-                    global.id.clone(),
-                    RuleScope::Session,
-                    before.first().map(|rule| rule.id.clone()),
-                    super::list::DropPosition::After,
-                    cx,
-                );
-                if let Some(rule) = before.first() {
-                    editor.move_rule(
-                        RuleScope::Session,
-                        rule.id.clone(),
-                        RuleScope::Global,
-                        Some(global.id.clone()),
+            for global_present in [false, true] {
+                let dir = TestConfigDir::new("nyaterm-highlight-reject-cross-group");
+                let mut cx = TestAppContext::single();
+                let _cleanup = TestAppCleanup::new(&cx);
+                let mut global = new_popup_rule();
+                global.id = "global-a".into();
+                let globals = if global_present {
+                    vec![global]
+                } else {
+                    Vec::new()
+                };
+                let editor = editor_with_global_rules(&mut cx, &dir, prefill, globals);
+                editor.update(&mut cx, |editor, cx| {
+                    let session_before = editor.session.clone();
+                    let global_before = editor.global.clone();
+                    let selected_before = editor.selected.clone();
+                    for position in [
                         super::list::DropPosition::Before,
-                        cx,
+                        super::list::DropPosition::After,
+                    ] {
+                        if let Some(rule) = session_before.first() {
+                            editor.move_rule(
+                                RuleScope::Session,
+                                rule.id.clone(),
+                                RuleScope::Global,
+                                global_before.first().map(|rule| rule.id.clone()),
+                                position,
+                                cx,
+                            );
+                        }
+                        if let Some(rule) = global_before.first() {
+                            editor.move_rule(
+                                RuleScope::Global,
+                                rule.id.clone(),
+                                RuleScope::Session,
+                                session_before.first().map(|rule| rule.id.clone()),
+                                position,
+                                cx,
+                            );
+                        }
+                    }
+                    assert_eq!(editor.session, session_before);
+                    assert_eq!(editor.global, global_before);
+                    assert_eq!(editor.selected, selected_before);
+                    assert!(!editor.dirty());
+                    editor.reload(cx);
+                    assert_eq!(editor.session, session_before);
+                    assert_eq!(editor.global, global_before);
+                    assert!(editor.request_close(cx));
+                    assert_eq!(
+                        editor.app.read(cx).settings.keyword_config().rules,
+                        global_before
                     );
-                }
-                assert_eq!(editor.global, vec![global]);
-                assert_eq!(editor.session, before);
-                assert!(!editor.dirty());
-                assert_eq!(
-                    editor
-                        .app
-                        .read(cx)
-                        .session_keyword_rules("local")
-                        .unwrap_or_default(),
-                    before
-                );
-            });
+                    assert_eq!(
+                        editor
+                            .app
+                            .read(cx)
+                            .session_keyword_rules("local")
+                            .unwrap_or_default(),
+                        session_before
+                    );
+                });
+            }
         }
+    }
+
+    #[test]
+    fn discarding_global_edits_after_rejected_drag_preserves_session_rule() {
+        preload_catalog();
+        let dir = TestConfigDir::new("nyaterm-highlight-discard-rejected-move");
+        let mut cx = TestAppContext::single();
+        let _cleanup = TestAppCleanup::new(&cx);
+        let editor = editor_with_global_rules(&mut cx, &dir, "ERROR", Vec::new());
+        editor.update(&mut cx, |editor, cx| {
+            let original = editor.session.clone();
+            assert_eq!(original.len(), 1);
+            editor.move_rule(
+                RuleScope::Session,
+                original[0].id.clone(),
+                RuleScope::Global,
+                None,
+                super::list::DropPosition::After,
+                cx,
+            );
+            assert!(!editor.dirty());
+            // A separate global edit still exercises the explicit discard path.
+            editor.add_rule(RuleScope::Global, cx);
+            assert!(editor.dirty());
+            assert!(!editor.request_close(cx));
+            assert!(editor.confirm_close);
+            editor.close(cx);
+            assert!(
+                editor
+                    .app
+                    .read(cx)
+                    .settings
+                    .keyword_config()
+                    .rules
+                    .is_empty()
+            );
+            assert_eq!(
+                editor
+                    .app
+                    .read(cx)
+                    .session_keyword_rules("local")
+                    .unwrap_or_default(),
+                original
+            );
+        });
     }
 
     #[test]
@@ -2615,11 +2750,19 @@ mod tests {
 
     #[test]
     fn order_changes_are_detected_only_for_shared_rules() {
+        use super::draft::RuleDraftIndex;
         preload_catalog();
         let mut a = new_popup_rule();
         a.id = "a".into();
         let mut b = new_popup_rule();
         b.id = "b".into();
+        let order_changed =
+            |base: &[nyaterm_core::KeywordHighlightRule],
+             draft: &[nyaterm_core::KeywordHighlightRule]| {
+                let mut index = RuleDraftIndex::default();
+                index.rebuild(base, draft);
+                index.order_changed()
+            };
         assert!(!order_changed(
             &[a.clone(), b.clone()],
             &[a.clone(), b.clone()]

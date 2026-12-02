@@ -903,6 +903,7 @@ impl ConnectionStore {
             self.invalidate_completion();
         }
         bump_ssh_key_revision();
+        self.invalidate_credential_inputs();
         Ok(())
     }
 
@@ -1018,6 +1019,9 @@ fn strip_device_local_ssh_agent_settings(sessions: &mut SessionsConfig) {
             ConnectionType::Ssh {
                 auth_agent_policy, ..
             }
+            | ConnectionType::Et {
+                auth_agent_policy, ..
+            }
             | ConnectionType::Mosh {
                 auth_agent_policy, ..
             } => *auth_agent_policy = Default::default(),
@@ -1042,6 +1046,9 @@ fn validate_and_migrate_agent_settings(sessions: &mut SessionsConfig) -> Result<
         migrate_legacy_ssh_agent_settings(connection);
         match &connection.config {
             ConnectionType::Ssh {
+                auth_agent_policy, ..
+            }
+            | ConnectionType::Et {
                 auth_agent_policy, ..
             }
             | ConnectionType::Mosh {
@@ -1124,6 +1131,9 @@ fn preserve_device_local_ssh_agent_settings(incoming: &mut SessionsConfig, local
             ConnectionType::Ssh {
                 auth_agent_policy, ..
             }
+            | ConnectionType::Et {
+                auth_agent_policy, ..
+            }
             | ConnectionType::Mosh {
                 auth_agent_policy, ..
             } => *auth_agent_policy = Default::default(),
@@ -1140,10 +1150,17 @@ fn preserve_device_local_ssh_agent_settings(incoming: &mut SessionsConfig, local
             ConnectionType::Ssh {
                 auth_agent_policy, ..
             }
+            | ConnectionType::Et {
+                auth_agent_policy, ..
+            }
             | ConnectionType::Mosh {
                 auth_agent_policy, ..
             },
             ConnectionType::Ssh {
+                auth_agent_policy: local_policy,
+                ..
+            }
+            | ConnectionType::Et {
                 auth_agent_policy: local_policy,
                 ..
             }

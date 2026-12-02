@@ -21,10 +21,12 @@ use crate::models::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum ConnectionEditorValidationError {
     HostRequired,
+    EtInvalid(&'static str),
     MoshInvalid(&'static str),
     SpiceInvalid(&'static str),
     AndroidSettings(nyaterm_core::models::android::AndroidScreenValidationError),
     AndroidDeviceRequired,
+    AndroidUnsupported,
     AndroidHostInvalid,
     AndroidDirectoryInvalid,
     PortInvalid,
@@ -101,7 +103,10 @@ pub(super) fn validate_editor_account(
     }
     let identity = matches!(
         editor.kind,
-        ConnectionKindTab::Mosh | ConnectionKindTab::Ssh | ConnectionKindTab::Telnet
+        ConnectionKindTab::Et
+            | ConnectionKindTab::Mosh
+            | ConnectionKindTab::Ssh
+            | ConnectionKindTab::Telnet
     );
     let password_active = editor.auth_mode == "password"
         && !(editor.kind == ConnectionKindTab::Vnc && editor.vnc_security.mode == "none");
@@ -153,7 +158,8 @@ pub(super) fn connection_editor_from_saved(
     };
     let uses_accounts = matches!(
         connection.config,
-        ConnectionType::Mosh { .. }
+        ConnectionType::Et { .. }
+            | ConnectionType::Mosh { .. }
             | ConnectionType::Ssh { .. }
             | ConnectionType::Telnet { .. }
             | ConnectionType::Ftp { .. }
@@ -175,9 +181,12 @@ pub(super) fn connection_editor_from_saved(
     };
     let icon_auto_detect = connection.icon_auto_detect_enabled();
     let mut editor = ConnectionEditorState {
+        et: Default::default(),
         mosh: Default::default(),
         defaults_mode: false,
         android_usb: false,
+        android_mtp: false,
+        android_unsupported: false,
         android_screen: Default::default(),
         id: Some(connection.id),
         kind: ConnectionKindTab::from_connection_type(&connection.config),
@@ -346,11 +355,21 @@ pub(super) fn connection_editor_from_saved(
             directory,
             screen,
         } => {
+            editor.android_mtp = device.is_mtp();
             editor.android_usb = matches!(
                 device,
                 nyaterm_core::models::android::AdbDeviceSelector::Usb { .. }
             );
             match device {
+                nyaterm_core::models::android::AdbDeviceSelector::Unsupported(_) => {
+                    editor.android_unsupported = true;
+                    editor.host.clear();
+                    editor.error = Some("Unsupported Android connection settings".into());
+                }
+                nyaterm_core::models::android::AdbDeviceSelector::Mtp { id } => {
+                    editor.host = id;
+                    editor.port.clear();
+                }
                 nyaterm_core::models::android::AdbDeviceSelector::Usb { serial } => {
                     editor.host = serial;
                     editor.port.clear();
@@ -362,6 +381,28 @@ pub(super) fn connection_editor_from_saved(
             }
             editor.working_dir = directory;
             editor.android_screen = screen;
+        }
+        ConnectionType::Et {
+            host,
+            port,
+            username,
+            backspace_mode,
+            auth_agent_endpoint,
+            auth_agent_policy,
+            dynamic_tab_title,
+            et,
+            encoding,
+            ..
+        } => {
+            editor.host = host;
+            editor.port = port.to_string();
+            editor.username = username;
+            editor.backspace_mode = backspace_mode;
+            editor.agent_endpoint = auth_agent_endpoint.unwrap_or_default();
+            editor.agent_auth_policy = auth_agent_policy;
+            editor.dynamic_tab_title = dynamic_tab_title;
+            editor.et = et.into();
+            editor.encoding = encoding;
         }
         ConnectionType::Mosh {
             host,
@@ -614,6 +655,49 @@ fn parse_ssh_algorithm_mode(value: &str) -> SshAlgorithmMode {
 pub(super) fn build_saved_connection_from_editor(
     editor: &ConnectionEditorState,
 ) -> Result<SavedConnection, ConnectionEditorValidationError> {
+    if editor.android_unsupported {
+        return Err(ConnectionEditorValidationError::AndroidUnsupported);
+    }
+    if editor.kind == ConnectionKindTab::Et {
+        let settings = editor
+            .et
+            .settings()
+            .map_err(ConnectionEditorValidationError::EtInvalid)?;
+        let mut ssh = editor.clone();
+        ssh.kind = ConnectionKindTab::Ssh;
+        ssh.ssh_profile = nyaterm_core::SshProfile::Standard;
+        ssh.x11_forwarding = false;
+        ssh.agent_forwarding_config = Default::default();
+        ssh.sftp_cwd_follow_mode = "off".into();
+        let mut connection = build_saved_connection_from_editor(&ssh)?;
+        let ConnectionType::Ssh {
+            host,
+            port,
+            username,
+            backspace_mode,
+            ai_execution_profile,
+            auth_agent_endpoint,
+            auth_agent_policy,
+            dynamic_tab_title,
+            ..
+        } = connection.config
+        else {
+            unreachable!()
+        };
+        connection.config = ConnectionType::Et {
+            host,
+            port,
+            username,
+            backspace_mode,
+            ai_execution_profile,
+            auth_agent_endpoint,
+            auth_agent_policy,
+            dynamic_tab_title,
+            et: settings,
+            encoding: editor.encoding.clone(),
+        };
+        return Ok(connection);
+    }
     if editor.kind == ConnectionKindTab::Mosh {
         let settings = editor
             .mosh
@@ -655,7 +739,7 @@ pub(super) fn build_saved_connection_from_editor(
         return Ok(connection);
     }
     let config = match editor.kind {
-        ConnectionKindTab::Mosh => unreachable!("handled above"),
+        ConnectionKindTab::Et | ConnectionKindTab::Mosh => unreachable!("handled above"),
         ConnectionKindTab::Ssh => {
             let host = editor.host.trim().to_string();
             if host.is_empty() {
@@ -845,13 +929,15 @@ pub(super) fn build_saved_connection_from_editor(
         ConnectionKindTab::Adb => {
             let host = editor.host.trim().to_string();
             if host.is_empty() {
-                return Err(if editor.android_usb {
+                return Err(if editor.android_usb || editor.android_mtp {
                     ConnectionEditorValidationError::AndroidDeviceRequired
                 } else {
                     ConnectionEditorValidationError::AndroidHostInvalid
                 });
             }
-            let device = if editor.android_usb {
+            let device = if editor.android_mtp {
+                nyaterm_core::models::android::AdbDeviceSelector::Mtp { id: host }
+            } else if editor.android_usb {
                 nyaterm_core::models::android::AdbDeviceSelector::Usb { serial: host }
             } else {
                 nyaterm_core::models::android::AdbDeviceSelector::Tcp {
@@ -860,14 +946,18 @@ pub(super) fn build_saved_connection_from_editor(
                 }
             };
             device.validate().map_err(|_| {
-                if editor.android_usb {
+                if editor.android_usb || editor.android_mtp {
                     ConnectionEditorValidationError::AndroidDeviceRequired
                 } else {
                     ConnectionEditorValidationError::AndroidHostInvalid
                 }
             })?;
             let directory = if editor.working_dir.is_empty() {
-                "/sdcard/".into()
+                if editor.android_mtp {
+                    "/".into()
+                } else {
+                    "/sdcard/".into()
+                }
             } else {
                 editor.working_dir.clone()
             };
@@ -1066,7 +1156,8 @@ pub(super) fn build_saved_connection_from_editor(
 
     let name = if editor.name.trim().is_empty() {
         match &config {
-            ConnectionType::Mosh { host, port, .. }
+            ConnectionType::Et { host, port, .. }
+            | ConnectionType::Mosh { host, port, .. }
             | ConnectionType::Ssh { host, port, .. }
             | ConnectionType::Telnet { host, port, .. }
             | ConnectionType::Rdp { host, port, .. }
@@ -1144,7 +1235,8 @@ pub(super) fn build_saved_connection_from_editor(
             Some(ConnectionAuth {
                 account_id: matches!(
                     editor.kind,
-                    ConnectionKindTab::Mosh
+                    ConnectionKindTab::Et
+                        | ConnectionKindTab::Mosh
                         | ConnectionKindTab::Ssh
                         | ConnectionKindTab::Telnet
                         | ConnectionKindTab::Ftp
@@ -1153,7 +1245,8 @@ pub(super) fn build_saved_connection_from_editor(
                 .flatten(),
                 password_source: matches!(
                     editor.kind,
-                    ConnectionKindTab::Mosh
+                    ConnectionKindTab::Et
+                        | ConnectionKindTab::Mosh
                         | ConnectionKindTab::Ssh
                         | ConnectionKindTab::Telnet
                         | ConnectionKindTab::Ftp
@@ -1172,7 +1265,8 @@ pub(super) fn build_saved_connection_from_editor(
                     .flatten(),
                 username_source: (matches!(
                     editor.kind,
-                    ConnectionKindTab::Mosh
+                    ConnectionKindTab::Et
+                        | ConnectionKindTab::Mosh
                         | ConnectionKindTab::Ssh
                         | ConnectionKindTab::Telnet
                         | ConnectionKindTab::Ftp
@@ -1407,6 +1501,7 @@ pub(super) fn apply_session_defaults(
         return;
     }
     editor.mosh = defaults.mosh.clone();
+    editor.et = defaults.et.clone();
     editor.proxy_id = defaults.proxy_id.clone();
     editor.proxy_jump_id = defaults.proxy_jump_id.clone();
     editor.agent_endpoint = defaults.agent_endpoint.clone();
@@ -1510,6 +1605,18 @@ mod tests {
         ConnectionEditorValidationError, apply_session_defaults, build_default_session_settings,
         build_saved_connection_from_editor, connection_editor_from_saved, validate_editor_account,
     };
+
+    #[test]
+    fn unsupported_android_settings_cannot_be_replaced_by_editing_a_draft() {
+        let saved: SavedConnection = serde_json::from_value(serde_json::json!({"id":"android", "name":"Android", "type":"adb", "device":{"kind":"mtp","id":"fixture","future":true}})).unwrap();
+        let mut editor = connection_editor_from_saved(saved, false);
+        editor.host = "replacement".into();
+        editor.error = None;
+        assert_eq!(
+            build_saved_connection_from_editor(&editor).unwrap_err(),
+            ConnectionEditorValidationError::AndroidUnsupported
+        );
+    }
 
     #[test]
     fn default_session_settings_builder_strips_identity_and_survives_a_round_trip() {
@@ -3306,7 +3413,7 @@ mod agent_login_policy_tests {
 
     #[test]
     fn ssh_and_mosh_editor_preserve_login_policy_across_auth_mode_changes() {
-        for kind in ["ssh", "mosh"] {
+        for kind in ["ssh", "mosh", "et"] {
             let connection: SavedConnection = serde_json::from_value(serde_json::json!({
                 "id":"agent-login", "name":"Agent login", "type":kind, "host":"example.test", "username":"test",
                 "auth":{"mode":"agent"},

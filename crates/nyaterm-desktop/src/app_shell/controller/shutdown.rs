@@ -334,14 +334,10 @@ impl DesktopController {
             })
             .collect::<Vec<_>>();
         // Route process quit through the settings owner so its theme draft is
-        // handled first; the dirty-draft gate then visits any other window that
-        // holds its own settings tab draft.
+        // handled first; the dirty-draft gate then checks every other window.
         let workspace_id = self
-            .settings_owners
-            .iter()
-            .rev()
-            .copied()
-            .find(|id| ready.contains(id))
+            .settings_owner
+            .filter(|id| ready.contains(id))
             .or_else(|| {
                 ready.iter().copied().find(|id| {
                     self.windows.get(id).is_some_and(|entry| {
@@ -487,7 +483,7 @@ impl DesktopController {
     }
 
     /// Run each workspace's unsaved-draft gate before releasing any process
-    /// resources. Covers editor documents and all per-window settings drafts.
+    /// resources. Covers editor documents and the process-wide settings draft.
     pub fn defer_quit_for_dirty_editors(
         &mut self,
         current: WorkspaceId,
@@ -502,7 +498,7 @@ impl DesktopController {
                 .update(cx, |shell, cx| {
                     shell.app.as_ref().is_some_and(|app| {
                         let app = app.read(cx);
-                        app.has_unconfirmed_editor_changes()
+                        app.has_unconfirmed_editor_changes(cx)
                             || app.has_unconfirmed_settings_changes()
                     })
                 })
@@ -540,7 +536,7 @@ impl DesktopController {
                 let _ = shell.update(cx, |shell, cx| {
                     shell.quit_requested = false;
                     if let Some(app) = &shell.app {
-                        app.update(cx, |app, _| app.cancel_editor_exit_approval());
+                        app.update(cx, |app, cx| app.cancel_editor_exit_approval(cx));
                     }
                 });
             }

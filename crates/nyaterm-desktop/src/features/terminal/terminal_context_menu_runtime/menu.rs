@@ -180,7 +180,7 @@ impl NyaTermApp {
             let selected_for_quick_command = selected.clone();
             items.push(
                 NyaMenuItem::action(t!("terminalCtx.saveAsQuickCommand"))
-                    .icon("icons/save.svg")
+                    .icon("icons/commands.svg")
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.open_quick_command_editor_with_command(
                             selected_for_quick_command.clone(),
@@ -514,9 +514,7 @@ impl NyaTermApp {
                 })),
             NyaMenuItem::action(t!("terminalCtx.recordingSettings"))
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.shell
-                        .set_settings_active_tab(SettingsTab::TerminalGeneral);
-                    this.open_page(NavItem::Settings, cx);
+                    this.open_settings_page(Some(SettingsTab::TerminalGeneral), cx);
                 }))
                 .icon("icons/settings.svg"),
         ]);
