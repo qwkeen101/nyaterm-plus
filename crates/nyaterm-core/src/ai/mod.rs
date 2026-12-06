@@ -3,6 +3,7 @@ pub mod completion;
 pub mod external_agents;
 pub mod proxy;
 pub mod reasoning_text;
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::sync::OnceLock;
 
@@ -12,7 +13,7 @@ use thiserror::Error;
 
 use crate::{SecretString, cloud_sync::MASKED_SECRET_VALUE};
 
-mod agent;
+pub mod agent;
 mod claude_code;
 mod codex;
 mod diagnostics;
@@ -149,6 +150,9 @@ pub struct ExternalMcpSettings {
     pub http_port: u16,
     #[serde(default)]
     pub http_allowed_origins: Vec<String>,
+    /// A saved public HTTP credential. Internal bridge credentials stay ephemeral.
+    #[serde(default)]
+    pub http_fixed_token: Option<SecretString>,
     #[serde(default, flatten)]
     pub extra: std::collections::BTreeMap<String, serde_json::Value>,
     #[serde(default)]
@@ -161,6 +165,12 @@ pub struct ExternalMcpSettings {
     pub terminal_display_mode: McpTerminalDisplayMode,
     #[serde(default)]
     pub terminal_execution_mode: mcp_execution::McpTerminalExecutionMode,
+    #[serde(default = "default_external_mcp_system_notification")]
+    pub system_notification: bool,
+}
+
+fn default_external_mcp_system_notification() -> bool {
+    true
 }
 
 impl Default for ExternalMcpSettings {
@@ -171,12 +181,14 @@ impl Default for ExternalMcpSettings {
             transport: Default::default(),
             http_port: mcp_http::default_http_port(),
             http_allowed_origins: Vec::new(),
+            http_fixed_token: None,
             extra: Default::default(),
             enabled: false,
             permission_mode: Default::default(),
             session_scope: Default::default(),
             terminal_display_mode: Default::default(),
             terminal_execution_mode: Default::default(),
+            system_notification: true,
         }
     }
 }
@@ -611,6 +623,8 @@ pub struct AiSettings {
     pub file_ai_actions: Vec<AiCustomActionConfig>,
     #[serde(default = "default_max_ai_file_size_bytes")]
     pub max_ai_file_size_bytes: u64,
+    #[serde(default)]
+    pub agent_custom_instructions: String,
     #[serde(default)]
     pub max_agent_steps: Option<u16>,
     #[serde(default)]
@@ -1436,14 +1450,27 @@ pub fn agent_system_prompt(language: &str) -> &'static str {
     prompts::system(language, true)
 }
 
-fn request_system_prompt(request: &AiChatRequest) -> &'static str {
+fn request_system_prompt(request: &AiChatRequest, settings: &AiSettings) -> Cow<'static, str> {
     if request.options.connectivity_test {
-        return "You are NyaTerm's terminal AI connectivity check. Reply with OK only; do not suggest or run commands.";
+        return Cow::Borrowed(
+            "You are NyaTerm's terminal AI connectivity check. Reply with OK only; do not suggest or run commands.",
+        );
     }
-    if request.mode == AiMode::Agent && request.options.agent_json_protocol {
-        return prompts::json_system(request);
+    let base = if request.mode == AiMode::Agent && request.options.agent_json_protocol {
+        prompts::json_system(request)
+    } else {
+        prompts::system(&request.options.language, request.mode == AiMode::Agent)
+    };
+    // Only the built-in Agent reads additional instructions: external agents run
+    // their own CLI prompts, and Ask mode has no execution loop to shape.
+    if request.mode != AiMode::Agent || request.agent_kind != AiAgentKind::Nyaterm {
+        return Cow::Borrowed(base);
     }
-    prompts::system(&request.options.language, request.mode == AiMode::Agent)
+    prompts::with_custom_instructions(
+        base,
+        &request.options.language,
+        &settings.agent_custom_instructions,
+    )
 }
 
 fn request_user_prompt(request: &AiChatRequest, settings: &AiSettings) -> String {

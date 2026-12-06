@@ -1,9 +1,12 @@
 use crate::features::ai::agent_management::AgentManagementView;
 use crate::features::ai::agent_settings::status::{ProfileAction, project};
 use crate::features::ai::agent_settings::{default_selectable, execution_unavailable_key};
-use crate::features::pages::settings::ai::{ai_card, ai_field};
+use crate::features::pages::settings::ai::ai_field;
+use crate::features::pages::settings::global_search::item as settings_search_item;
 use crate::features::pages::settings::panel::SettingsPanel;
-use crate::features::pages::settings::settings_form_row;
+use crate::features::pages::settings::{
+    settings_form_row, settings_preference_row, settings_preference_section,
+};
 use gpui::{Context, FontWeight, div, prelude::*, px, rgb};
 use nyaterm_core::AiSettings;
 use nyaterm_core::ai::external_agents::{
@@ -50,22 +53,27 @@ impl SettingsPanel {
             .flex()
             .flex_col()
             .gap_4()
-            .child(ai_field(
+            .child(settings_preference_section(
                 palette,
-                t!("ai.defaultAgent"),
                 None,
-                default_agent,
-            ))
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(palette.text_muted))
-                    .child(t!("ai.acp.draftHint")),
-            );
+                None,
+                settings_search_item(
+                    "ai.defaultAgent",
+                    settings_preference_row(
+                        palette,
+                        self.content_width,
+                        t!("ai.defaultAgent"),
+                        Some(t!("ai.acp.draftHint").into()),
+                        default_agent,
+                    )
+                    .into_any_element(),
+                    cx,
+                ),
+            ));
         if profiles(settings).is_empty() {
             content = content.child(div().py_4().child(t!("ai.acp.empty")));
         }
-        let mut actions = div().flex().flex_wrap().gap_2().child(
+        let mut actions = div().flex().flex_wrap().items_center().gap_2().child(
             NyaButton::new("acp-refresh", t!("ai.acp.refresh"))
                 .form_control()
                 .loading(status.pending)
@@ -84,23 +92,31 @@ impl SettingsPanel {
                     })),
             );
         }
-        for preset in AGENT_PRESETS {
-            let strategy = preset.strategy;
-            let label = if strategy == "custom_acp" {
-                t!("ai.acp.custom").to_string()
-            } else {
-                preset.name.into()
-            };
-            actions = actions.child(
-                NyaButton::new(format!("acp-add-{strategy}"), format!("+ {label}"))
-                    .form_control()
-                    .on_click(cx.listener(move |panel, _, _, cx| {
+        let add_panel = cx.weak_entity();
+        let add = NyaDropdownMenu::new("acp-add")
+            .label(t!("ai.addAgent"))
+            .icon("icons/settings/plus.svg")
+            .items(AGENT_PRESETS.iter().map(|preset| {
+                let strategy = preset.strategy;
+                let panel = add_panel.clone();
+                let label = if strategy == "custom_acp" {
+                    t!("ai.acp.custom").to_string()
+                } else {
+                    preset.name.to_owned()
+                };
+                NyaMenuItem::action(label).on_click(move |_, _, cx| {
+                    let _ = panel.update(cx, |panel, cx| {
                         panel.with_app(cx, |app, cx| {
                             app.edit_acp_profile("", "add", strategy.into(), cx)
                         });
-                    })),
-            );
-        }
+                    });
+                })
+            }));
+        actions = actions.child(div().flex_1()).child(
+            div()
+                .debug_selector(|| "settings-add-agent".into())
+                .child(add),
+        );
         content = content.child(actions);
         for profile in profiles(settings) {
             content = content.child(self.ai_agent_profile_card(profile, status, cx));
@@ -109,7 +125,7 @@ impl SettingsPanel {
             content = content.child(div().text_color(rgb(palette.warning)).child(error.clone()));
         }
         // Unknown strategies remain editable for compatibility, but are not offered as runnable agents.
-        ai_card(palette, div().child(t!("ai.localAgents")), div(), content)
+        settings_search_item("ai.localAgents", content.into_any_element(), cx)
     }
 
     fn ai_agent_profile_card(
@@ -223,6 +239,7 @@ impl SettingsPanel {
             .border_1()
             .border_color(rgb(palette.border))
             .rounded_md()
+            .bg(rgb(palette.surface))
             .child(
                 div()
                     .flex()
@@ -329,32 +346,39 @@ impl SettingsPanel {
                         let id = id.clone();
                         move || format!("acp-profile-field-{id}-executable")
                     })
-                    .child(ai_field(
-                        palette,
-                        t!("ai.acp.executable"),
-                        Some(t!("ai.acp.executableHint").into()),
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().min_w_0().child(self.existing_text_input_box(
-                                format!("ai.agent.{id}.executable"),
-                                false,
-                            )))
-                            .child(
-                                NyaButton::new(
-                                    format!("acp-choose-{id}"),
-                                    t!("ai.acp.chooseExecutable"),
-                                )
-                                .form_control()
-                                .on_click(cx.listener(
-                                    move |panel, _, _, cx| {
-                                        panel.with_app(cx, |app, cx| {
-                                            app.choose_acp_executable(choose_id.clone(), cx)
-                                        });
-                                    },
-                                )),
-                            ),
+                    .child(settings_search_item(
+                        "ai.acp.executable",
+                        ai_field(
+                            palette,
+                            t!("ai.acp.executable"),
+                            Some(t!("ai.acp.executableHint").into()),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().flex_1().min_w_0().child(
+                                    self.existing_text_input_box(
+                                        format!("ai.agent.{id}.executable"),
+                                        false,
+                                    ),
+                                ))
+                                .child(
+                                    NyaButton::new(
+                                        format!("acp-choose-{id}"),
+                                        t!("ai.acp.chooseExecutable"),
+                                    )
+                                    .form_control()
+                                    .on_click(cx.listener(
+                                        move |panel, _, _, cx| {
+                                            panel.with_app(cx, |app, cx| {
+                                                app.choose_acp_executable(choose_id.clone(), cx)
+                                            });
+                                        },
+                                    )),
+                                ),
+                        )
+                        .into_any_element(),
+                        cx,
                     )),
             );
         let install = presentation.action == ProfileAction::Install;
@@ -421,9 +445,9 @@ impl SettingsPanel {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .p_3()
-                .rounded_md()
-                .bg(rgb(palette.bg))
+                .pt_3()
+                .border_t_1()
+                .border_color(rgb(palette.border))
                 .text_size(px(12.));
             if profile.strategy.manages_local_tools() {
                 installation = installation.child(t!("ai.acp.genericInstall"));
@@ -625,12 +649,15 @@ impl SettingsPanel {
             false,
             cx,
         );
-        let mut fields = div().grid().grid_cols(columns).gap_3().child(ai_field(
-            palette,
-            t!("ai.acp.strategy"),
-            None,
-            strategy,
-        ));
+        let mut fields = div()
+            .grid()
+            .grid_cols(columns)
+            .gap_3()
+            .child(settings_search_item(
+                "ai.acp.strategy",
+                ai_field(palette, t!("ai.acp.strategy"), None, strategy).into_any_element(),
+                cx,
+            ));
         for (field, label, hint) in [
             ("cwd", "ai.acp.cwd", Some("ai.acp.directoryHint")),
             ("config", "ai.acp.config", Some("ai.acp.directoryHint")),
@@ -658,17 +685,27 @@ impl SettingsPanel {
             .border_t_1()
             .border_color(rgb(palette.border))
             .child(fields)
-            .child(settings_form_row(
-                palette,
-                t!("ai.acp.persistent"),
-                Some(t!("ai.acp.persistentHint").into()),
-                NyaSwitch::new(format!("acp-{id}-persistent"))
-                    .checked(profile.persistent)
-                    .on_click(cx.listener(move |panel, _, _, cx| {
-                        panel.with_app(cx, |app, cx| {
-                            app.edit_acp_profile(&persistent_id, "persistent", String::new(), cx)
-                        });
-                    })),
+            .child(settings_search_item(
+                "ai.acp.persistent",
+                settings_form_row(
+                    palette,
+                    t!("ai.acp.persistent"),
+                    Some(t!("ai.acp.persistentHint").into()),
+                    NyaSwitch::new(format!("acp-{id}-persistent"))
+                        .checked(profile.persistent)
+                        .on_click(cx.listener(move |panel, _, _, cx| {
+                            panel.with_app(cx, |app, cx| {
+                                app.edit_acp_profile(
+                                    &persistent_id,
+                                    "persistent",
+                                    String::new(),
+                                    cx,
+                                )
+                            });
+                        })),
+                )
+                .into_any_element(),
+                cx,
             ));
         for env in &profile.environment {
             let row_id = env.id.clone();
@@ -678,24 +715,38 @@ impl SettingsPanel {
                     .flex()
                     .items_end()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(ai_field(
-                        palette,
-                        t!("ai.acp.envName"),
-                        None,
-                        self.existing_text_input_box(
-                            format!("ai.agent.{id}.env.{row_id}.name"),
-                            false,
-                        ),
-                    )))
-                    .child(div().flex_1().min_w_0().child(ai_field(
-                        palette,
-                        t!("ai.acp.envValue"),
-                        None,
-                        self.existing_text_input_box(
-                            format!("ai.agent.{id}.env.{row_id}.value"),
-                            false,
-                        ),
-                    )))
+                    .child(
+                        div().flex_1().min_w_0().child(settings_search_item(
+                            "ai.acp.envName",
+                            ai_field(
+                                palette,
+                                t!("ai.acp.envName"),
+                                None,
+                                self.existing_text_input_box(
+                                    format!("ai.agent.{id}.env.{row_id}.name"),
+                                    false,
+                                ),
+                            )
+                            .into_any_element(),
+                            cx,
+                        )),
+                    )
+                    .child(
+                        div().flex_1().min_w_0().child(settings_search_item(
+                            "ai.acp.envValue",
+                            ai_field(
+                                palette,
+                                t!("ai.acp.envValue"),
+                                None,
+                                self.existing_text_input_box(
+                                    format!("ai.agent.{id}.env.{row_id}.value"),
+                                    false,
+                                ),
+                            )
+                            .into_any_element(),
+                            cx,
+                        )),
+                    )
                     .child(
                         NyaButton::new(format!("acp-env-remove-{row_id}"), t!("ai.acp.delete"))
                             .form_control()

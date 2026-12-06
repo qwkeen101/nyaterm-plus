@@ -1,10 +1,12 @@
+use crate::features::pages::settings::global_search::item as settings_search_item;
+use crate::features::pages::settings::settings_preference_rows;
 use gpui::{Context, IntoElement, div, prelude::*, px, rgb};
 use nyaterm_core::themes::appearance::{SystemAppearance, ThemeMode};
-use nyaterm_ui::{NyaSelectOption, NyaTabItem, NyaTabs, NyaTabsVariant, ThemePalette};
+use nyaterm_ui::{NyaSelectOption, ThemePalette};
 use rust_i18n::t;
 
 use crate::features::pages::settings::panel::SettingsPanel;
-use crate::features::pages::settings::settings_form_row;
+use crate::features::pages::settings::settings_preference_row;
 
 impl SettingsPanel {
     pub(super) fn appearance_theme_settings(
@@ -17,41 +19,45 @@ impl SettingsPanel {
             .w(px(260.))
             .max_w_full()
             .debug_selector(|| "appearance-theme-mode".into())
-            .child(
-                NyaTabs::new("appearance-theme-mode")
-                    .variant(NyaTabsVariant::Segmented)
-                    .items([
-                        NyaTabItem::new(t!("settings.themeModeManual")),
-                        NyaTabItem::new(t!("settings.themeModeSystem")),
-                    ])
-                    .selected_index(usize::from(system))
-                    .on_select(cx.listener(|panel, index: &usize, _, cx| {
-                        let mode = if *index == 1 {
-                            ThemeMode::System
-                        } else {
-                            ThemeMode::Manual
-                        };
-                        panel.with_app(cx, |app, cx| app.update_theme_mode(mode, cx));
-                    })),
-            );
-        let mut content = div().flex().flex_col().gap_3().child(settings_form_row(
-            palette,
-            t!("settings.themeMode"),
-            None,
-            mode_tabs,
+            .child(self.settings_choice_control(
+                "appearance-theme-mode",
+                vec![
+                    NyaSelectOption::new("manual", t!("settings.themeModeManual")),
+                    NyaSelectOption::new("system", t!("settings.themeModeSystem")),
+                ],
+                if system { "system" } else { "manual" },
+                cx,
+            ));
+        let mut content = settings_preference_rows(palette).child(settings_search_item(
+            "settings.themeMode",
+            settings_preference_row(
+                palette,
+                self.content_width,
+                t!("settings.themeMode"),
+                None,
+                mode_tabs,
+            )
+            .into_any_element(),
+            cx,
         ));
         if system {
             let light = self.system_theme_card(SystemAppearance::Light, cx);
             let dark = self.system_theme_card(SystemAppearance::Dark, cx);
             content = content.child(div().flex().flex_wrap().gap_3().child(light).child(dark));
         } else {
-            content = content.child(settings_form_row(
-                palette,
-                t!("settings.theme"),
-                None,
-                div()
-                    .w_full()
-                    .child(self.appearance_theme_select(false, cx)),
+            content = content.child(settings_search_item(
+                "settings.theme",
+                settings_preference_row(
+                    palette,
+                    self.content_width,
+                    t!("settings.theme"),
+                    None,
+                    div()
+                        .w_full()
+                        .child(self.appearance_theme_select(false, cx)),
+                )
+                .into_any_element(),
+                cx,
             ));
         }
         content
@@ -124,7 +130,7 @@ impl SettingsPanel {
             } else {
                 palette.border
             }))
-            .bg(rgb(palette.bg))
+            .bg(rgb(palette.surface))
             .child(
                 div()
                     .flex()

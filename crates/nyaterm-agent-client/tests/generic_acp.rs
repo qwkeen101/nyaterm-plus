@@ -45,6 +45,42 @@ fn execute(
 }
 
 #[test]
+fn antigravity_preset_launches_acp_for_inspection_authentication_and_prompt() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut profile = ExternalAgentProfile::new("antigravity-fixture".into(), "antigravity");
+    profile.enabled = true;
+    profile.executable = env!("CARGO_BIN_EXE_nyaterm-acp-test-agent").into();
+    profile.working_directory = Some(directory.path().to_string_lossy().into_owned());
+    let cancel = AtomicBool::new(false);
+    let mut auth_methods = Vec::new();
+    execute(&profile, AgentOperation::Inspect, &cancel, &mut |event| {
+        if let AgentEvent::Capabilities {
+            auth_methods: methods,
+            ..
+        } = event
+        {
+            auth_methods = methods;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(auth_methods.len(), 1);
+    assert_eq!(auth_methods[0].0, "login");
+    execute(
+        &profile,
+        AgentOperation::Authenticate {
+            method: auth_methods[0].0.clone(),
+        },
+        &cancel,
+        &mut |_| Ok(()),
+    )
+    .unwrap();
+    let result = execute(&profile, prompt(None), &cancel, &mut |_| Ok(())).unwrap();
+    assert_eq!(result.text, "fresh");
+    assert!(result.binding.is_some());
+}
+
+#[test]
 fn handshake_optional_auth_models_and_fresh_process_resume() {
     let directory = tempfile::tempdir().unwrap();
     for scenario in ["modern-model", "legacy-model"] {
@@ -257,4 +293,98 @@ fn image_prompt_reaches_capable_agent_and_is_rejected_before_incapable_agent_tur
             assert!(matches!(result, Err(AgentError::UnsupportedImage)));
         }
     }
+}
+
+#[test]
+fn quiet_and_streaming_turns_can_finish_after_the_setup_deadline() {
+    let directory = tempfile::tempdir().unwrap();
+    for scenario in ["quiet-turn", "streaming-turn"] {
+        let profile = profile(scenario, directory.path());
+        let mut revoked = false;
+        let result = run(
+            &profile,
+            prompt(None),
+            Some(Path::new(&profile.executable)),
+            HashMap::from([("REQUEST_TOKEN".into(), "fresh".into())]),
+            &AtomicBool::new(false),
+            Duration::from_secs(2),
+            &mut |_| Ok(()),
+            &mut || revoked = true,
+        )
+        .unwrap();
+        assert!(result.text.ends_with("fresh"), "{scenario}");
+        assert!(!revoked, "{scenario}");
+    }
+}
+
+#[test]
+fn approval_waits_outlive_setup_deadline_and_remain_cancellable() {
+    let directory = tempfile::tempdir().unwrap();
+    for cancel_turn in [false, true] {
+        let profile = profile("deny", directory.path());
+        let cancel = AtomicBool::new(false);
+        let mut revoked = false;
+        std::thread::scope(|scope| {
+            let mut decision = None;
+            let cancel = &cancel;
+            let result = run(
+                &profile,
+                prompt(None),
+                Some(Path::new(&profile.executable)),
+                HashMap::from([("REQUEST_TOKEN".into(), "fresh".into())]),
+                cancel,
+                Duration::from_secs(2),
+                &mut |event| {
+                    if let AgentEvent::Permission(request) = event {
+                        decision = Some(scope.spawn(move || {
+                            std::thread::sleep(Duration::from_millis(2500));
+                            assert!(request.is_pending());
+                            if cancel_turn {
+                                cancel.store(true, Ordering::Release);
+                            } else {
+                                assert!(request.respond(false));
+                            }
+                            request
+                        }));
+                    }
+                    Ok(())
+                },
+                &mut || revoked = true,
+            );
+            if cancel_turn {
+                assert!(matches!(result, Err(AgentError::Cancelled)));
+                assert!(revoked);
+            } else {
+                assert_eq!(result.unwrap().text, "waiting;done");
+                assert!(!revoked);
+            }
+            let request = decision.unwrap().join().unwrap();
+            assert!(!request.is_pending());
+            assert!(!request.respond(true));
+        });
+    }
+}
+
+#[test]
+fn model_selection_still_times_out_after_session_is_published() {
+    let directory = tempfile::tempdir().unwrap();
+    let profile = profile("model-timeout", directory.path());
+    let mut session_seen = false;
+    let mut revoked = false;
+    let result = run(
+        &profile,
+        prompt(None),
+        Some(Path::new(&profile.executable)),
+        HashMap::from([("REQUEST_TOKEN".into(), "fresh".into())]),
+        &AtomicBool::new(false),
+        Duration::from_secs(2),
+        &mut |event| {
+            session_seen |= matches!(event, AgentEvent::Session(_));
+            Ok(())
+        },
+        &mut || revoked = true,
+    );
+    assert!(matches!(result, Err(AgentError::Timeout)));
+    assert!(session_seen);
+    assert!(revoked);
 }

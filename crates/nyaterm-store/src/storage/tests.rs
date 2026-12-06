@@ -1,5 +1,8 @@
+mod ai_instructions;
+mod mcp_http;
 mod startup;
 mod terminal_bell;
+mod workspace_layout;
 
 use aes_gcm::{Aes256Gcm, Key, KeyInit, aead::Aead};
 use base64::{Engine, engine::general_purpose::STANDARD as B64};

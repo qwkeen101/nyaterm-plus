@@ -579,7 +579,7 @@ impl NyaTermApp {
                     Ok(snapshot) => {
                         // Capture draft cleanliness before the baseline is replaced.
                         let rebase_draft =
-                            this.shell.has_settings_draft() && !this.settings_draft_dirty();
+                            this.settings.has_settings_draft() && !this.settings_draft_dirty();
                         this.apply_store_refresh(snapshot.clone(), cx);
                         this.replace_shared_snapshot(
                             snapshot,
@@ -610,14 +610,10 @@ impl NyaTermApp {
         cx: &mut Context<Self>,
     ) {
         let mut shared_settings = snapshot.settings;
-        let local_settings = self.settings.summary();
-        shared_settings.ui_left_panel_width = local_settings.ui_left_panel_width;
-        shared_settings.ui_right_panel_width = local_settings.ui_right_panel_width;
-        shared_settings.ui_quick_cmd_height = local_settings.ui_quick_cmd_height;
-        shared_settings.ui_active_left_panel = local_settings.ui_active_left_panel.clone();
-        shared_settings.ui_active_right_panel = local_settings.ui_active_right_panel.clone();
-        shared_settings.ui_left_panel_collapsed = local_settings.ui_left_panel_collapsed;
-        shared_settings.ui_right_panel_collapsed = local_settings.ui_right_panel_collapsed;
+        super::settings_runtime::draft::copy_workspace_state(
+            &mut shared_settings,
+            self.settings.summary(),
+        );
         self.update_custom_icons(snapshot.custom_icons, cx);
         self.connection_state
             .replace_loaded(snapshot.connections, snapshot.connection_groups);
@@ -678,15 +674,15 @@ impl NyaTermApp {
     ) {
         use crate::app_shell::SharedStateDomain;
 
-        if let Some(mut draft) = self.shell.settings_draft_snapshot().cloned() {
+        if let Some(mut draft) = self.settings.settings_draft_snapshot().cloned() {
             self.cloud_sync.rebase_credential_rotation(
                 &mut draft.cloud_sync_settings,
                 &snapshot.cloud_sync_settings,
             );
-            self.shell.set_settings_draft_snapshot(draft);
+            self.settings.set_settings_draft_snapshot(draft);
         }
         let has_clean_settings_draft =
-            self.shell.has_settings_draft() && !self.settings_draft_dirty();
+            self.settings.has_settings_draft() && !self.settings_draft_dirty();
         let settings_blocked = self.settings_draft_dirty()
             && matches!(
                 event.domain,

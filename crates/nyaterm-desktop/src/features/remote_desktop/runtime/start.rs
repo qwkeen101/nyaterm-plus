@@ -54,17 +54,25 @@ pub(in crate::features::remote_desktop) fn plan_rdp_start(
 
 impl NyaTermApp {
     /// Open an RDP session and return the id its tab is registered under.
+    ///
+    /// `defer_helper` registers the session without launching the helper. The
+    /// caller uses it when a password must be collected first: the helper would
+    /// otherwise negotiate as TLS-only and a host that requires NLA would reject
+    /// the connection before the user ever sees a password prompt.
     pub(in crate::features) fn schedule_rdp_runtime(
         &mut self,
         config: RdpSessionConfig,
         request_id: String,
         attempt: nyaterm_transport::connection_attempt::ConnectionAttempt,
+        defer_helper: bool,
         cx: &mut Context<Self>,
     ) -> String {
         let session_id = nyaterm_core::uuid();
         self.remote_desktop
             .insert_connecting_for_request(session_id.clone(), request_id, attempt);
-        self.begin_rdp_runtime(&session_id, config, cx);
+        if !defer_helper {
+            self.begin_rdp_runtime(&session_id, config, cx);
+        }
         session_id
     }
 
@@ -104,13 +112,13 @@ impl NyaTermApp {
                 }
                 // A session without a helper produces no protocol events, and the
                 // fallback deadline is only checked by the maintenance clock.
-                self.ensure_remote_desktop_periodic_clock(cx);
+                self.ensure_presentation_clock(cx);
             }
             RdpStartPlan::Connect(display) => {
                 let panel_desktop = metrics.filter(|_| display.mode == RdpDisplayMode::FitWindow);
                 config.display = display;
                 self.launch_rdp_runtime(session_id, config, cx);
-                self.ensure_remote_desktop_periodic_clock(cx);
+                self.ensure_presentation_clock(cx);
                 if let Some(session) = self.remote_desktop.sessions.get_mut(session_id)
                     && let Some(metrics) = panel_desktop
                 {

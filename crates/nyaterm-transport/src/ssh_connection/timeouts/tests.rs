@@ -13,6 +13,7 @@ fn proxy_config(protocol: &str) -> SshSessionConfig {
             command: Some("proxy-test".into()),
             username: None,
             password: None,
+            node_options: None,
         }),
         ..Default::default()
     }

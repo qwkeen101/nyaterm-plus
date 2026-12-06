@@ -19,6 +19,9 @@ const INPUT_BATCH: usize = 128 * 1024;
 const EVENT_CAPACITY: usize = 256;
 const IDLE_WAIT: Duration = Duration::from_millis(25);
 const FINISH_WAIT: Duration = Duration::from_millis(250);
+// Allow writer scheduling and a network round trip for the peer's OO reply to
+// our queued ZFIN before returning to the shell.
+const DOWNLOAD_FINISH_WAIT: Duration = Duration::from_secs(5);
 
 pub type RuntimeWake = Arc<dyn Fn() + Send + Sync>;
 type InputObserver = Arc<dyn Fn(&str, &[u8]) + Send + Sync>;
@@ -359,10 +362,7 @@ fn send_actions(
         match action {
             ZmodemAction::SendToRemote(bytes) => {
                 shared.stats.ack_waits.fetch_add(
-                    bytes
-                        .windows(2)
-                        .filter(|pair| *pair == [0x18, b'k'])
-                        .count() as u64,
+                    memchr::memmem::find_iter(&bytes, &[0x18, b'k']).count() as u64,
                     Ordering::Relaxed,
                 );
                 let start = Instant::now();
@@ -685,6 +685,14 @@ impl FinishTrailer {
         let tokens: &[&[u8]] = match self.direction {
             ZmodemDirection::Upload => &[b"\r\n", b"\r\n\x11", b"\n", b"\n\x11"],
             ZmodemDirection::Download => &[
+                // The header's newline is proven independently of OO. lrzsz
+                // 0.12.21rc flushes its tty queues on exit, which can discard
+                // OO even after a successful transfer over a PTY.
+                b"\r\n",
+                b"\r\n\x11",
+                b"\n",
+                b"\n\x11",
+                b"\x11",
                 b"OO",
                 b"\r\nOO",
                 b"\r\n\x11OO",
@@ -747,8 +755,13 @@ fn strip_finish_trailer(
     direction: ZmodemDirection,
     pending: &mut VecDeque<SessionEvent>,
 ) -> Vec<u8> {
-    let deadline = Instant::now() + FINISH_WAIT;
-    strip_finish_trailer_with(
+    let started = Instant::now();
+    let max_wait = match direction {
+        ZmodemDirection::Download => DOWNLOAD_FINISH_WAIT,
+        ZmodemDirection::Upload => FINISH_WAIT,
+    };
+    let deadline = started + max_wait;
+    let consumed = strip_finish_trailer_with(
         session,
         direction,
         pending,
@@ -764,7 +777,30 @@ fn strip_finish_trailer(
                 .ok()
                 .map(|drain| drain.events.into())
         },
-    )
+    );
+    let mut pending_output_bytes = 0;
+    let mut pending_high_bit_lf_bytes = 0;
+    for event in pending.iter() {
+        if let SessionEvent::Output { data, .. } = event {
+            pending_output_bytes += data.len();
+            pending_high_bit_lf_bytes += data.iter().filter(|byte| **byte == 0x8a).count();
+        }
+    }
+    // Only protocol counters are recorded: never filenames, commands, or the
+    // terminal bytes whose classification is needed to diagnose a failed tail.
+    tracing::info!(
+        diagnostic = "zmodem_finish",
+        direction = ?direction,
+        elapsed_ms = started.elapsed().as_millis(),
+        max_wait_ms = max_wait.as_millis(),
+        protocol_bytes_consumed = consumed.len(),
+        finish_oo_received = consumed.ends_with(b"OO"),
+        pending_output_bytes,
+        pending_high_bit_lf_bytes,
+        session_active = finish_wait_active(manager, session, shared),
+        "ZMODEM finish handling"
+    );
+    consumed
 }
 
 // Inject waiting and event delivery so fragmented arrivals can be tested without
@@ -777,59 +813,68 @@ fn strip_finish_trailer_with(
     mut drain: impl FnMut() -> Option<VecDeque<SessionEvent>>,
 ) -> Vec<u8> {
     let mut trailer = FinishTrailer::new(direction);
+    let mut inspected = 0;
     loop {
         if !keep_waiting() {
             break;
         }
-        if pending.is_empty() {
+        if inspected == pending.len() {
             let Some(events) = drain() else {
                 break;
             };
             pending.extend(events);
             continue;
         }
-        let Some(SessionEvent::Output { session_id, data }) = pending.front() else {
-            break;
+        let data = match &pending[inspected] {
+            SessionEvent::Output { session_id, data } if session_id == session => data,
+            // Shell integration publishes metadata before the visible bytes of
+            // its packet. A cwd notification can therefore precede CR/LF/OO
+            // even though the peer wrote those bytes before its next prompt.
+            SessionEvent::CwdChanged { session_id, .. }
+            | SessionEvent::CommandAccepted { session_id, .. }
+            | SessionEvent::CommandContext { session_id, .. }
+            | SessionEvent::Notice { session_id, .. }
+                if session_id == session =>
+            {
+                inspected += 1;
+                continue;
+            }
+            // Discontinuities and explicit ordering fences still end matching.
+            _ => break,
         };
-        if session_id != session {
-            break;
-        }
-        let mut used = 0;
         let mut done = false;
         for byte in data {
             match trailer.push(*byte) {
-                FinishStep::Pending => used += 1,
-                FinishStep::Complete => {
-                    used += 1;
-                    done = true;
-                    break;
-                }
-                FinishStep::Mismatch => {
+                FinishStep::Pending => {}
+                FinishStep::Complete | FinishStep::Mismatch => {
                     done = true;
                     break;
                 }
             }
         }
-        if used == data.len() {
-            pending.pop_front();
-        } else if used > 0
-            && let Some(SessionEvent::Output { data, .. }) = pending.front_mut()
-        {
-            data.drain(..used);
-        }
+        inspected += 1;
         if done {
             break;
         }
     }
-    // Upload may have a complete newline while waiting for optional XON.
-    // Download commits nothing until both O bytes have arrived.
-    let replay = trailer.bytes.split_off(trailer.matched);
-    if !replay.is_empty() {
-        pending.push_front(SessionEvent::Output {
-            session_id: session.into(),
-            data: replay,
-        });
-    }
+    // Commit only a proven trailer. Leaving speculative bytes in their original
+    // events preserves their order around metadata on timeout or mismatch.
+    let mut remaining = trailer.matched;
+    pending.retain_mut(|event| {
+        if remaining == 0 {
+            return true;
+        }
+        if let SessionEvent::Output { session_id, data } = event
+            && session_id == session
+        {
+            let used = remaining.min(data.len());
+            data.drain(..used);
+            remaining -= used;
+            return !data.is_empty();
+        }
+        true
+    });
+    trailer.bytes.truncate(trailer.matched);
     trailer.bytes
 }
 #[cfg(test)]

@@ -98,6 +98,10 @@ impl NyaTermApp {
                 AiInputField::ClaudeConfigDirectory,
                 config.claude_code.config_directory.unwrap_or_default(),
             ),
+            (
+                AiInputField::AgentCustomInstructions,
+                config.agent_custom_instructions.clone(),
+            ),
         ] {
             if let Some(input) = self.existing_text_input(format!("ai.input.{}", field.input_key()))
             {
@@ -170,6 +174,17 @@ impl NyaTermApp {
     /// previous snapshot, and once it caught up it would land on a tab whose inputs were
     /// never built, drawing every field it owns as an empty box.
     pub(in crate::features) fn focus_settings_tab(
+        &mut self,
+        tab: SettingsTab,
+        cx: &mut Context<Self>,
+    ) {
+        let panel = self.settings_panel.clone();
+        cx.defer(move |cx| panel.update(cx, |panel, cx| panel.clear_global_search(cx)));
+        self.focus_settings_tab_from_search(tab, cx);
+    }
+
+    /// Search keeps its pending anchor until the target snapshot has been laid out.
+    pub(in crate::features::pages::settings) fn focus_settings_tab_from_search(
         &mut self,
         tab: SettingsTab,
         cx: &mut Context<Self>,
@@ -575,6 +590,15 @@ impl NyaTermApp {
             format!("ai.input.{}", AiInputField::RequestUserAgent.input_key()),
             &self.ai.settings_config().request_user_agent.clone(),
             TextInputSetup::default(),
+            cx,
+        );
+        self.ensure_text_input(
+            format!(
+                "ai.input.{}",
+                AiInputField::AgentCustomInstructions.input_key()
+            ),
+            &self.ai.settings_config().agent_custom_instructions.clone(),
+            TextInputSetup::multi_line(t!("ai.agentCustomInstructionsPlaceholder")),
             cx,
         );
         let config = self.ai.settings_config().clone();
@@ -1063,11 +1087,21 @@ mod tests {
             app.ensure_settings_tab_inputs(SettingsTab::AiAgents, cx);
             let baseline = app.ai.settings_config().clone();
             app.reset_text_input("ai.input.request-user-agent", "edited-agent", cx);
+            app.reset_text_input(
+                "ai.input.agent-custom-instructions",
+                "edited-instructions",
+                cx,
+            );
             app.reset_text_input("ai.agent.builtin-codex.executable", "edited-codex", cx);
             app.reset_number_input("ai.number.timeout-ms", "9000", cx);
             app.apply_ai_input(
                 crate::models::AiInputField::RequestUserAgent,
                 "edited-agent".into(),
+                cx,
+            );
+            app.apply_ai_input(
+                crate::models::AiInputField::AgentCustomInstructions,
+                "edited-instructions".into(),
                 cx,
             );
             app.apply_acp_profile_input("builtin-codex.executable", "edited-codex".into(), cx);
@@ -1085,6 +1119,10 @@ mod tests {
             assert_eq!(app.ai.settings_config(), &baseline);
             for (id, expected) in [
                 ("ai.input.request-user-agent", baseline.request_user_agent),
+                (
+                    "ai.input.agent-custom-instructions",
+                    baseline.agent_custom_instructions,
+                ),
                 (
                     "ai.agent.builtin-codex.executable",
                     baseline.external_agents.as_ref().unwrap()[0]
@@ -1462,9 +1500,13 @@ mod tests {
                 "https://dav.example.com",
                 "the emit must reach apply_input through the subscription"
             );
-            assert_eq!(
-                app.cloud_sync.status(),
-                "Cloud sync settings edited.",
+            // Other app fixtures can change the process-wide locale between
+            // the event and this assertion. Resolve each catalog explicitly.
+            assert!(
+                nyaterm_i18n::available_locales().iter().any(|locale| {
+                    app.cloud_sync.status()
+                        == rust_i18n::t!("settings.syncSettingsEdited", locale = locale.as_ref())
+                }),
                 "the event handler must set the edited status"
             );
             assert!(
@@ -1573,19 +1615,30 @@ mod tests {
     /// background completion flush publishes the outcome into the panel
     /// snapshot. The panel's `with_app` click wrapper refreshes unconditionally
     /// on its own, so this drives the job directly: the completion handler
-    /// alone has to reflush the snapshot. The endpoint is a just-released
-    /// listener, so the webdav client is refused immediately and the job fails
-    /// fast instead of hanging on a real departure.
+    /// alone has to reflush the snapshot. A bound, non-listening socket reserves
+    /// the endpoint throughout the test, so connections are refused without
+    /// another test claiming the port or a fork inheriting a live listener.
     #[test]
     fn finished_cloud_sync_connection_test_reflushes_the_panel_snapshot() {
+        assert_failed_cloud_sync_test_reflushes_snapshot("en");
+    }
+
+    #[test]
+    fn finished_cloud_sync_connection_test_reflushes_the_chinese_panel_snapshot() {
+        assert_failed_cloud_sync_test_reflushes_snapshot("zh-CN");
+    }
+
+    fn assert_failed_cloud_sync_test_reflushes_snapshot(language: &str) {
         let test_dir = TestConfigDir::new("nyaterm-settings-inputs");
         let mut cx = TestAppContext::single();
         let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
         let app = app(&mut cx, test_dir.path());
 
-        let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind probe");
+        let probe = tokio::net::TcpSocket::new_v4().expect("create probe socket");
+        probe
+            .bind("127.0.0.1:0".parse().expect("loopback address"))
+            .expect("bind probe");
         let endpoint = format!("http://{}", probe.local_addr().expect("probe address"));
-        drop(probe);
 
         let persisted = cx.update_entity(&app, |app, _| {
             app.store_blocking_client()
@@ -1621,7 +1674,12 @@ mod tests {
             app.flush_settings_panel_snapshots(cx);
         });
 
-        cx.update_entity(&app, |app, cx| app.run_provider_cloud_sync_test(cx));
+        cx.update_entity(&app, |app, cx| {
+            // Match a parallel fixture changing the global locale without
+            // making this app's settings draft dirty and blocking the test.
+            nyaterm_i18n::apply_locale(language);
+            app.run_provider_cloud_sync_test(cx);
+        });
 
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
         loop {
@@ -1640,10 +1698,14 @@ mod tests {
 
         cx.update_entity(&app, |app, cx| {
             let status = app.cloud_sync.status().to_string();
-            assert!(
-                status.contains("Cloud test failed"),
-                "expected a refusal, got: {status}"
+            // The result is typed; its display text follows the process-wide
+            // locale, which parallel app fixtures are free to change.
+            assert_eq!(
+                app.cloud_sync.live_state(),
+                CloudSyncLiveState::Failed,
+                "expected a failed connection test"
             );
+            assert!(!status.is_empty(), "the failure must have a display status");
             let presentation = &app
                 .settings_panel
                 .read(cx)

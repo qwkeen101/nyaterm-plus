@@ -103,7 +103,10 @@ class PackageNativeTests(unittest.TestCase):
                 subprocess.run(["sh", "-n", str(postinst)], check=True)
                 hicolor = root / "work/deb/usr/share/icons/hicolor"
                 script = root / "postinst-test"
-                script.write_text(postinst.read_text().replace("/usr/share/icons/hicolor", str(hicolor)))
+                # Exercise the real maintainer script against the staged tree.
+                # MIME/desktop cache tools must not update the runner's host data.
+                staged_share = root / "work/deb/usr/share"
+                script.write_text(postinst.read_text().replace("/usr/share/", f"{staged_share}/"))
                 icon = hicolor / "128x128/apps" / f"{identity.desktop_id}.png"
                 unrelated = icon.with_name("unrelated.png")
                 unrelated.write_bytes(b"unrelated")
@@ -371,6 +374,7 @@ class PackageNativeTests(unittest.TestCase):
         with mock.patch.dict("os.environ", {}, clear=True):
             linux = package_native.helper_binary_paths("x86_64-unknown-linux-gnu")
             windows = package_native.helper_binary_paths("aarch64-pc-windows-msvc")
+            application = package_native.release_binary_path("x86_64-unknown-linux-gnu")
         self.assertEqual(
             [path.name for path in linux], list(package_native.helper_bins("x86_64-unknown-linux-gnu"))
         )
@@ -378,7 +382,6 @@ class PackageNativeTests(unittest.TestCase):
             [path.name for path in windows],
             [f"{name}.exe" for name in package_native.helper_bins("aarch64-pc-windows-msvc")],
         )
-        application = package_native.release_binary_path("x86_64-unknown-linux-gnu")
         for path in linux:
             self.assertEqual(path.parent, application.parent)
 

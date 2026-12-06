@@ -18,6 +18,11 @@ use crate::send_command::{
 
 pub(in crate::features) struct SendCommandFeatureState {
     target_picker_open: bool,
+    hovered_target: Option<String>,
+    focused_target: Option<String>,
+    preview_keyboard: bool,
+    remembered_targets:
+        std::collections::HashMap<String, super::send_command_targets::SendTargetRow>,
     target_picker_focus: gpui::FocusHandle,
     target_trigger_focus: gpui::FocusHandle,
     tabs: Vec<SendCommandTab>,
@@ -67,13 +72,15 @@ struct SendCommandOptionsState {
     target: SendCommandTarget,
     count: Option<u32>,
     count_input: String,
-    interval_seconds: f64,
+    interval_ms: u64,
     interval_input: String,
 }
 
 /// In-flight send: cancellation flag and the counters shown in the bar.
 #[derive(Default)]
 struct SendCommandProgressState {
+    // None retains an initially unavailable target; it must never join this run later.
+    targets: Vec<(String, Option<u64>)>,
     sending: bool,
     run_id: Option<u64>,
     cancel: Option<Arc<AtomicBool>>,
@@ -107,7 +114,7 @@ pub(in crate::features) struct SendCommandRunState {
     pub cancel: Arc<AtomicBool>,
     pub infinite: bool,
     pub rounds: u32,
-    pub interval_seconds: f64,
+    pub interval_ms: u64,
     pub raw_units: bool,
 }
 
@@ -122,6 +129,10 @@ impl SendCommandFeatureState {
     pub(in crate::features) fn new(cx: &mut App) -> Self {
         Self {
             target_picker_open: false,
+            hovered_target: None,
+            focused_target: None,
+            preview_keyboard: false,
+            remembered_targets: Default::default(),
             target_picker_focus: cx.focus_handle(),
             target_trigger_focus: cx.focus_handle(),
             tabs: vec![SendCommandTab::new(SendCommandTabId(1), cx)],
@@ -344,10 +355,7 @@ impl SendCommandFeatureState {
         if nyaterm_core::send_command::parse_interval_ms(&self.active().options.interval_input)
             .is_none()
         {
-            return Err(
-                "interval must be between 0 and 60 seconds with at most three decimal places"
-                    .into(),
-            );
+            return Err(rust_i18n::t!("quickCommands.errorSegmentedIntervalInvalid").to_string());
         }
         if self.active().options.data_type == SendCommandDataType::Hex
             && self.active().composer.hex.read(cx).error().is_some()
@@ -429,6 +437,7 @@ impl SendCommandFeatureState {
         let cancel = Arc::new(AtomicBool::new(false));
         assert!(!self.active_is_sending(), "only one command send per tab");
         self.active_mut().progress = SendCommandProgressState {
+            targets: Vec::new(),
             sending: true,
             run_id: None,
             cancel: Some(cancel.clone()),
@@ -445,7 +454,7 @@ impl SendCommandFeatureState {
             cancel,
             infinite,
             rounds,
-            interval_seconds: self.active_mut().options.interval_seconds.max(0.0),
+            interval_ms: self.active().options.interval_ms,
             raw_units: self.active_mut().options.data_type == SendCommandDataType::Hex,
         }
     }
@@ -487,6 +496,88 @@ impl SendCommandFeatureState {
             total: progress.total,
             round: progress.round,
         })
+    }
+
+    pub(in crate::features) fn freeze_targets(&mut self, targets: Vec<(String, Option<u64>)>) {
+        self.active_mut().progress.targets = targets;
+    }
+    pub(in crate::features) fn frozen_targets(&self) -> Option<&[(String, Option<u64>)]> {
+        self.active_is_sending()
+            .then_some(self.active().progress.targets.as_slice())
+    }
+    pub(in crate::features) fn remembered_target(
+        &self,
+        id: &str,
+    ) -> Option<&super::send_command_targets::SendTargetRow> {
+        self.remembered_targets.get(id)
+    }
+    pub(in crate::features) fn remember_targets(
+        &mut self,
+        rows: Vec<super::send_command_targets::SendTargetRow>,
+    ) {
+        let selected = self
+            .tabs
+            .iter()
+            .flat_map(|tab| match &tab.options.target {
+                SendCommandTarget::Sessions(selection) => selection.ids().to_vec(),
+                _ => Vec::new(),
+            })
+            .chain(
+                self.tabs
+                    .iter()
+                    .flat_map(|tab| tab.progress.targets.iter().map(|(id, _)| id.clone())),
+            )
+            .collect::<std::collections::HashSet<_>>();
+        self.remembered_targets
+            .retain(|id, _| selected.contains(id));
+        for row in rows
+            .into_iter()
+            .filter(|row| !row.closed && selected.contains(&row.id))
+        {
+            self.remembered_targets.insert(row.id.clone(), row);
+        }
+    }
+    pub(in crate::features) fn preview_target(
+        &mut self,
+        id: &str,
+        highlighted: bool,
+        keyboard: bool,
+    ) -> bool {
+        if !self.target_picker_open {
+            return false;
+        }
+        let slot = if keyboard {
+            &mut self.focused_target
+        } else {
+            &mut self.hovered_target
+        };
+        if highlighted {
+            if slot.as_deref() == Some(id) && self.preview_keyboard == keyboard {
+                return false;
+            }
+            *slot = Some(id.to_string());
+            self.preview_keyboard = keyboard;
+        } else if slot.as_deref() == Some(id) {
+            *slot = None;
+        } else {
+            return false;
+        }
+        true
+    }
+    pub(in crate::features) fn previewed_target(&self) -> Option<&str> {
+        self.target_picker_open
+            .then(|| {
+                if self.preview_keyboard {
+                    self.focused_target
+                        .as_deref()
+                        .or(self.hovered_target.as_deref())
+                } else {
+                    self.hovered_target
+                        .as_deref()
+                        .or(self.focused_target.as_deref())
+                }
+            })
+            .flatten()
     }
 
     pub(in crate::features) fn set_run_id(&mut self, run_id: u64) {
@@ -532,11 +623,15 @@ impl SendCommandFeatureState {
     }
 
     pub(in crate::features) fn target_picker_open(&self) -> bool {
-        self.target_picker_open && !self.active_is_sending()
+        self.target_picker_open
     }
 
     pub(in crate::features) fn set_target_picker_open(&mut self, open: bool) {
-        self.target_picker_open = open && !self.active_is_sending();
+        self.target_picker_open = open;
+        if !open {
+            self.hovered_target = None;
+            self.focused_target = None;
+        }
     }
 
     pub(in crate::features) fn toggle_target_session(&mut self, id: String, kind: SessionKind) {
@@ -640,9 +735,7 @@ impl SendCommandOptionsState {
     }
 
     fn sync_interval_input(&mut self) {
-        self.interval_input = nyaterm_core::send_command::format_interval_ms(
-            (self.interval_seconds * 1000.0).round() as u64,
-        );
+        self.interval_input = nyaterm_core::send_command::format_interval_ms(self.interval_ms);
     }
 
     fn count_label(&self) -> String {
@@ -654,18 +747,18 @@ impl SendCommandOptionsState {
     fn apply_interval_input(&mut self, live: bool) {
         if let Some(interval) = nyaterm_core::send_command::parse_interval_ms(&self.interval_input)
         {
-            self.interval_seconds = interval as f64 / 1000.0;
+            self.interval_ms = interval;
         } else if !live {
             self.apply_default_interval();
         }
     }
 
     fn apply_default_interval(&mut self) {
-        self.interval_seconds = match (self.data_type, self.mode()) {
-            (SendCommandDataType::Hex, SendCommandMode::Byte) => 0.02,
-            (SendCommandDataType::Hex, _) => 0.0,
-            (SendCommandDataType::Text, SendCommandMode::Line) => 1.0,
-            (SendCommandDataType::Text, _) => 0.02,
+        self.interval_ms = match (self.data_type, self.mode()) {
+            (SendCommandDataType::Hex, SendCommandMode::Byte) => 20,
+            (SendCommandDataType::Hex, _) => 0,
+            (SendCommandDataType::Text, SendCommandMode::Line) => 1_000,
+            (SendCommandDataType::Text, _) => 20,
         };
     }
 }

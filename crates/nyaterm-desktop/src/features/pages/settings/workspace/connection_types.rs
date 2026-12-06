@@ -3,12 +3,14 @@ use gpui::{
     Window, div, prelude::*, px, rgb, rgba,
 };
 use nyaterm_ui::icons::{connection_type_icon, mono_icon, resolve_connection_icon};
-use nyaterm_ui::{NyaButton, NyaButtonVariant, NyaIconButton, NyaSwitch, NyaTooltip, ThemePalette};
+use nyaterm_ui::{
+    NyaButton, NyaButtonVariant, NyaDropdownMenu, NyaMenuItem, NyaSwitch, NyaTooltip, ThemePalette,
+};
 use rust_i18n::t;
 
 use crate::features::pages::settings::panel::SettingsPanel;
-use crate::features::pages::settings::settings_form_section_with_action;
 use crate::models::ConnectionKindTab;
+use nyaterm_ui::presentation::forms::{SettingsSectionStyle, settings_section_body};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::features::pages::settings) struct ConnectionTypeDropTarget {
@@ -151,12 +153,66 @@ impl SettingsPanel {
             )
             .into_any_element();
 
+        let collapsed = self.connection_types_collapsed;
+        let default_name = kinds
+            .iter()
+            .find(|kind| Some(kind.persistence_id()) == default_visible_id)
+            .map(|kind| kind.display_label())
+            .unwrap_or_default();
+        let description = if collapsed {
+            t!(
+                "settings.connectionTypesSummary",
+                count = visible.len(),
+                kind = default_name
+            )
+        } else {
+            t!("settings.connectionTypesDescription")
+        };
+        let heading = div()
+            .debug_selector(|| "connection-types-disclosure".into())
+            .child(
+                NyaButton::new(
+                    "connection-types-disclosure",
+                    t!("settings.connectionTypes"),
+                )
+                .variant(NyaButtonVariant::Ghost)
+                .form_control()
+                .full_width()
+                .label_left()
+                .tooltip(t!("settings.connectionTypes"))
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .icon(if collapsed {
+                    "icons/fe/forward.svg"
+                } else {
+                    "icons/chevron-down.svg"
+                })
+                .on_click(cx.listener(|panel, _, _, cx| {
+                    panel.connection_types_collapsed = !panel.connection_types_collapsed;
+                    panel.connection_type_drop_target = None;
+                    cx.notify();
+                })),
+            );
+        let section = |content: gpui::AnyElement| {
+            settings_section_body(
+                palette,
+                Some(heading.into_any_element()),
+                Some(description.into()),
+                (!collapsed).then_some(reset_action),
+                content,
+                SettingsSectionStyle::Plain,
+            )
+        };
+        if collapsed {
+            return section(div().into_any_element());
+        }
+
         let mut list = div()
             .debug_selector(|| "connection-types-list".to_string())
+            .bg(rgb(palette.surface))
             .rounded_md()
             .border_1()
             .border_color(rgba((palette.border << 8) | 0x99))
-            .bg(rgba((palette.bg << 8) | 0x73))
             .overflow_hidden()
             .flex()
             .flex_col();
@@ -278,6 +334,8 @@ impl SettingsPanel {
                 visibility_switch = visibility_switch.tooltip(keep_one_hint.clone());
             }
 
+            let up_panel = cx.weak_entity();
+            let down_panel = cx.weak_entity();
             let controls = div()
                 .flex_none()
                 .flex()
@@ -285,52 +343,37 @@ impl SettingsPanel {
                 .gap_2()
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_0p5()
-                        .opacity(0.55)
-                        .group_hover(row_group.clone(), |style| style.opacity(1.))
+                        .debug_selector(move || format!("connection-type-actions-{id_str}"))
                         .child(
-                            div()
-                                .debug_selector(move || format!("connection-type-up-{id_str}"))
-                                .child(
-                                    NyaIconButton::new(
-                                        format!("connection-type-up-{id_str}"),
-                                        "icons/chevron-up.svg",
-                                    )
-                                    .size(px(24.))
-                                    .icon_size(px(14.))
-                                    .tooltip(move_up_tooltip.clone())
-                                    .disabled(index == 0)
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.with_app(cx, |app, cx| {
-                                                app.move_connection_type(kind, false, cx)
+                            NyaDropdownMenu::new(format!("connection-type-actions-{id_str}"))
+                                .icon("icons/conn/more.svg")
+                                .tooltip(format!(
+                                    "{} · {}",
+                                    kind.display_label(),
+                                    t!("common.more")
+                                ))
+                                .items([
+                                    NyaMenuItem::action(move_up_tooltip.clone())
+                                        .icon("icons/chevron-up.svg")
+                                        .disabled(index == 0)
+                                        .on_click(move |_, _, cx| {
+                                            let _ = up_panel.update(cx, |panel, cx| {
+                                                panel.with_app(cx, |app, cx| {
+                                                    app.move_connection_type(kind, false, cx)
+                                                });
                                             });
-                                        },
-                                    )),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .debug_selector(move || format!("connection-type-down-{id_str}"))
-                                .child(
-                                    NyaIconButton::new(
-                                        format!("connection-type-down-{id_str}"),
-                                        "icons/chevron-down.svg",
-                                    )
-                                    .size(px(24.))
-                                    .icon_size(px(14.))
-                                    .tooltip(move_down_tooltip.clone())
-                                    .disabled(index + 1 == total)
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| {
-                                            this.with_app(cx, |app, cx| {
-                                                app.move_connection_type(kind, true, cx)
+                                        }),
+                                    NyaMenuItem::action(move_down_tooltip.clone())
+                                        .icon("icons/chevron-down.svg")
+                                        .disabled(index + 1 == total)
+                                        .on_click(move |_, _, cx| {
+                                            let _ = down_panel.update(cx, |panel, cx| {
+                                                panel.with_app(cx, |app, cx| {
+                                                    app.move_connection_type(kind, true, cx)
+                                                });
                                             });
-                                        },
-                                    )),
-                                ),
+                                        }),
+                                ]),
                         ),
                 )
                 .child(
@@ -441,13 +484,7 @@ impl SettingsPanel {
             list = list.child(row);
         }
 
-        settings_form_section_with_action(
-            palette,
-            Some(t!("settings.connectionTypes")),
-            Some(t!("settings.connectionTypesDescription")),
-            Some(reset_action),
-            list,
-        )
+        section(list.into_any_element())
     }
 }
 
@@ -570,6 +607,29 @@ mod tests {
         // Initially SSH is first and carries the default badge.
         assert!(cx.debug_bounds("connection-type-default-ssh").is_some());
         assert!(cx.debug_bounds("connection-type-default-local").is_none());
+
+        // Disclosure is presentation state: it survives navigation and reopening,
+        // without creating an unsaved settings draft or losing the ordering.
+        let disclosure = cx.debug_bounds("connection-types-disclosure").unwrap();
+        cx.simulate_click(disclosure.center(), Modifiers::default());
+        draw_settings(&app, &panel, cx);
+        assert!(cx.debug_bounds("connection-types-list").is_none());
+        assert!(cx.debug_bounds("connection-types-reset").is_none());
+        app.update(cx, |app, cx| {
+            assert!(!app.settings_draft_dirty());
+            app.focus_settings_tab(SettingsTab::Appearance, cx);
+            app.focus_settings_tab(SettingsTab::General, cx);
+            app.cancel_settings(cx);
+            app.open_page(NavItem::Settings, cx);
+            app.focus_settings_tab(SettingsTab::General, cx);
+        });
+        draw_settings(&app, &panel, cx);
+        assert!(cx.debug_bounds("connection-types-list").is_none());
+        let disclosure = cx.debug_bounds("connection-types-disclosure").unwrap();
+        cx.simulate_click(disclosure.center(), Modifiers::default());
+        draw_settings(&app, &panel, cx);
+        assert!(cx.debug_bounds("connection-type-default-ssh").is_some());
+        app.read_with(cx, |app, _| assert!(!app.settings_draft_dirty()));
 
         // Hide SSH: the default badge immediately moves to Mosh.
         app.update(cx, |app, cx| {

@@ -24,6 +24,9 @@ fn validate_helper_hello(protocol: u32, version: &str) -> AdbResult<()> {
     Ok(())
 }
 
+#[cfg(feature = "test-support")]
+pub mod test_support;
+
 const INPUT_LIMIT: usize = 256;
 
 #[derive(Clone)]
@@ -153,7 +156,7 @@ impl Drop for Resources {
 struct State {
     input: VecDeque<Control>,
     events: VecDeque<Control>,
-    latest: Option<Frame>,
+    latest: Option<(Frame, Instant)>,
     pixels: Vec<Vec<u8>>,
     closed: bool,
     finished: bool,
@@ -407,7 +410,7 @@ impl ScreenHandle {
                         .unwrap_or_else(|p| p.into_inner());
                     match packet {
                         Packet::Frame(frame) if frame.binding_generation == binding_generation => {
-                            if let Some(old) = state.latest.replace(frame) {
+                            if let Some((old, _)) = state.latest.replace((frame, Instant::now())) {
                                 state.acknowledge(old.sequence);
                                 if state.pixels.len() < 2 {
                                     state.pixels.push(old.pixels);
@@ -698,6 +701,12 @@ impl ScreenHandle {
     }
 
     pub fn take_frame(&self) -> Option<Frame> {
+        self.take_frame_with_receipt().map(|(frame, _)| frame)
+    }
+
+    /// Monotonic local receipt time, never the untrusted device timestamp.
+    /// It includes mailbox/UI scheduling delay in presentation diagnostics.
+    pub fn take_frame_with_receipt(&self) -> Option<(Frame, Instant)> {
         self.mailbox
             .state
             .lock()
@@ -1062,7 +1071,7 @@ mod tests {
     fn cleanup_without_a_startup_pid_stops_only_the_exact_server_session() {
         use crate::adb::client::{AdbClient, DeviceBinding};
         use crate::screen::CleanupSpec;
-        use std::process::{Child, Command};
+        use std::process::{Child, Command, Stdio};
         use std::time::{Duration, Instant};
         struct OwnedChild(Child);
         impl Drop for OwnedChild {
@@ -1077,10 +1086,13 @@ mod tests {
                 Command::new("python3")
                     .args([
                         "-c",
-                        "import time; time.sleep(10)",
+                        "import sys; sys.stdin.buffer.read()",
                         "com.genymobile.scrcpy.Server",
                         identity,
                     ])
+                    // Keep both fixtures alive until this test kills them.
+                    // A fixed sleep can expire while /proc cleanup is scanning.
+                    .stdin(Stdio::piped())
                     .spawn()
                     .unwrap(),
             )

@@ -9,7 +9,7 @@ use gpui_kit::component::{
     tooltip::Tooltip,
 };
 
-use crate::sizing::form_control_size;
+use crate::sizing::{UiMetrics, form_control_size};
 
 type NyaTabSelectHandler = Box<dyn Fn(&usize, &mut Window, &mut App)>;
 
@@ -112,6 +112,7 @@ impl NyaTabItem {
 
 #[derive(IntoElement)]
 pub struct NyaTabs {
+    metrics: Option<UiMetrics>,
     id: SharedString,
     items: Vec<NyaTabItem>,
     selected_index: Option<usize>,
@@ -120,12 +121,14 @@ pub struct NyaTabs {
     max_tab_width: Option<Pixels>,
     scroll_handle: Option<ScrollHandle>,
     fit_width: Option<Pixels>,
+    label_overflow_fallback: Option<(Pixels, AnyElement)>,
     on_select: Option<NyaTabSelectHandler>,
 }
 
 impl NyaTabs {
     pub fn new(id: impl Into<SharedString>) -> Self {
         Self {
+            metrics: None,
             id: id.into(),
             items: Vec::new(),
             selected_index: Some(0),
@@ -134,8 +137,14 @@ impl NyaTabs {
             max_tab_width: None,
             scroll_handle: None,
             fit_width: None,
+            label_overflow_fallback: None,
             on_select: None,
         }
+    }
+
+    pub fn metrics(mut self, metrics: UiMetrics) -> Self {
+        self.metrics = Some(metrics);
+        self
     }
 
     pub fn item(mut self, item: NyaTabItem) -> Self {
@@ -188,6 +197,17 @@ impl NyaTabs {
         self
     }
 
+    /// Use an ordinary select when equal-width segments cannot show every label.
+    /// Callers supply the same selection state and action to both presentations.
+    pub fn fallback_when_labels_overflow(
+        mut self,
+        available: Pixels,
+        fallback: impl IntoElement,
+    ) -> Self {
+        self.label_overflow_fallback = Some((available, fallback.into_any_element()));
+        self
+    }
+
     pub fn on_select(mut self, handler: impl Fn(&usize, &mut Window, &mut App) + 'static) -> Self {
         self.on_select = Some(Box::new(handler));
         self
@@ -210,6 +230,10 @@ impl NyaTabs {
     }
 
     fn render_fitted(self, available: Pixels, window: &mut Window, cx: &mut App) -> AnyElement {
+        let metrics = self
+            .metrics
+            .unwrap_or_else(|| crate::sizing::window_ui_metrics(window, cx));
+        let height = px(metrics.form_control_height());
         let label_widths = self.measure_label_widths(window);
         let all_items_have_icons = self.items.iter().all(|item| item.icon_path.is_some());
         let layout =
@@ -229,6 +253,7 @@ impl NyaTabs {
         let mut tabs = TabBar::new(self.id)
             .with_size(form_control_size())
             .segmented()
+            .h(height)
             .w_full();
         if let Some(selected_index) = self.selected_index {
             tabs = tabs.selected_index(selected_index);
@@ -248,7 +273,11 @@ impl NyaTabs {
                     .clone()
                     .unwrap_or_else(|| item.label.clone());
                 let show_tooltip = show_icons || item.accessible_label.is_some();
+                // Kit sets its own height during render; min/max preserve the
+                // resolved hit target while keeping its normal text size.
                 Tab::new()
+                    .min_h(height)
+                    .max_h(height)
                     .label(item.label)
                     .aria_label(tooltip.clone())
                     .when_some(item.icon_path.filter(|_| show_icons), |tab, path| {
@@ -285,11 +314,30 @@ impl NyaTabs {
 }
 
 impl RenderOnce for NyaTabs {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let metrics = self
+            .metrics
+            .unwrap_or_else(|| crate::sizing::window_ui_metrics(window, cx));
+        if let Some((available, fallback)) = self.label_overflow_fallback.take() {
+            let widths = self.measure_label_widths(window);
+            let widest = widths.iter().copied().fold(0., f32::max);
+            let required = SEGMENTED_BAR_PADDING_X * 2.
+                + SEGMENTED_TAB_GAP * widths.len().saturating_sub(1) as f32
+                + (widest + SEGMENTED_LABEL_PADDING_X * 2. + LABEL_FIT_SLACK) * widths.len() as f32;
+            if f32::from(available) < required {
+                return fallback;
+            }
+        }
         if let (Some(available), NyaTabsVariant::Segmented) = (self.fit_width, self.variant) {
             return self.render_fitted(available, window, cx);
         }
-        let mut tabs = TabBar::new(self.id).with_size(form_control_size());
+        let height = px(match self.variant {
+            NyaTabsVariant::Underline => metrics.form_control_height() + 4.,
+            _ => metrics.form_control_height(),
+        });
+        let mut tabs = TabBar::new(self.id)
+            .with_size(form_control_size())
+            .h(height);
         if let Some(selected_index) = self.selected_index {
             tabs = tabs.selected_index(selected_index);
         }
@@ -314,6 +362,8 @@ impl RenderOnce for NyaTabs {
         let tabs = tabs
             .children(self.items.into_iter().map(|item| {
                 Tab::new()
+                    .min_h(height)
+                    .max_h(height)
                     .label(item.label)
                     .when_some(item.accessible_label, |tab, label| {
                         tab.aria_label(label.clone()).tooltip(move |window, cx| {
@@ -350,6 +400,92 @@ mod tests {
         Sizable,
         tab::{Tab, TabBar},
     };
+
+    struct PreferenceTabsFixture {
+        width: f32,
+        long_labels: bool,
+        selected: usize,
+    }
+
+    impl Render for PreferenceTabsFixture {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let labels = if self.long_labels {
+                [
+                    "A very long translated option",
+                    "Another lengthy option",
+                    "Third option",
+                ]
+            } else {
+                ["Block", "Line", "Bar"]
+            };
+            div()
+                .w(px(self.width))
+                .h(px(32.))
+                .debug_selector(|| "choice".into())
+                .child(
+                    NyaTabs::new("preference-tabs")
+                        .items(
+                            labels
+                                .into_iter()
+                                .enumerate()
+                                .map(|(index, label)| NyaTabItem::new(label).disabled(index == 2)),
+                        )
+                        .selected_index(self.selected)
+                        .fallback_when_labels_overflow(
+                            px(self.width),
+                            div()
+                                .w_full()
+                                .h(px(32.))
+                                .debug_selector(|| "select-fallback".into()),
+                        )
+                        .on_select(cx.listener(|fixture, index: &usize, _, cx| {
+                            fixture.selected = *index;
+                            cx.notify();
+                        })),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn preference_tabs_fall_back_for_long_labels_and_keep_disabled_options_inert(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(gpui_kit::init);
+        let (fixture, cx) = cx.add_window_view(|_, _| PreferenceTabsFixture {
+            width: 260.,
+            long_labels: false,
+            selected: 0,
+        });
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        assert!(cx.debug_bounds("select-fallback").is_none());
+        let bounds = cx.debug_bounds("choice").unwrap();
+        cx.simulate_click(bounds.center(), gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(fixture.read_with(cx, |fixture, _| fixture.selected), 1);
+        let mut disabled = bounds.center();
+        disabled.x += bounds.size.width / 3.;
+        cx.simulate_click(disabled, gpui::Modifiers::default());
+        cx.run_until_parked();
+        assert_eq!(fixture.read_with(cx, |fixture, _| fixture.selected), 1);
+        for (width, long_labels, fallback) in [
+            (260., true, true),
+            (120., false, true),
+            (260., false, false),
+        ] {
+            fixture.update(cx, |fixture, cx| {
+                fixture.width = width;
+                fixture.long_labels = long_labels;
+                cx.notify();
+            });
+            cx.update(|window, cx| {
+                _ = window.draw(cx);
+            });
+            assert_eq!(cx.debug_bounds("select-fallback").is_some(), fallback);
+            assert_eq!(fixture.read_with(cx, |fixture, _| fixture.selected), 1);
+        }
+    }
 
     struct ScrollTabsFixture {
         scroll: ScrollHandle,

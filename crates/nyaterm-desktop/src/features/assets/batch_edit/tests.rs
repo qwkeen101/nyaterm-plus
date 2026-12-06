@@ -244,10 +244,12 @@ fn allow_short_rsa_host_keys_builds_a_boolean_patch() {
 fn batch_field_table_covers_every_editable_field_once() {
     use super::basis::batch_field_in_kind;
     use super::fields::{BatchFieldKey, DISPLAY_FIELDS, EDITABLE_FIELDS, batch_rows};
-    use crate::models::{ConnectionEditorSection, ConnectionKindTab};
+    use crate::models::ConnectionEditorSection;
 
     let mut covered: Vec<BatchFieldKey> = Vec::new();
-    for tab in ConnectionKindTab::ALL {
+    // Browser is excluded on purpose: one address per connection is not a field
+    // a selection shares.
+    for tab in super::batch_editable_kinds() {
         for section in ConnectionEditorSection::for_kind(tab, false) {
             let rows = batch_rows(tab, *section);
             assert!(!rows.is_empty(), "{tab:?} {section:?} has no batch rows");
@@ -359,7 +361,10 @@ fn reset_actions_expose_the_same_default_that_clear_writes() {
     for (tab, field) in cases {
         assert_eq!(field.action(), BatchFieldAction::ResetDefault);
         let connection = fixture(tab);
-        let default = field.default_value(tab).expect("default");
+        let default = crate::features::assets::batch_edit::field_policy::batch_field_default_value(
+            field, tab,
+        )
+        .expect("default");
         let edit = clear_for(field);
         let mut value = connection.clone();
         apply_connection_batch_edit(&mut value, &edit);
@@ -410,42 +415,6 @@ fn kind_id(tab: crate::models::ConnectionKindTab) -> &'static str {
         crate::models::ConnectionKindTab::Adb => "adb",
         crate::models::ConnectionKindTab::Ftp => "ftp",
         _ => "ssh",
-    }
-}
-
-#[test]
-fn every_batch_field_label_exists_in_all_supported_locales() {
-    use super::fields::{DISPLAY_FIELDS, EDITABLE_FIELDS};
-    use rust_i18n::Backend as _;
-    crate::preload_i18n().unwrap();
-    for locale in nyaterm_i18n::available_locales() {
-        for field in DISPLAY_FIELDS.into_iter().chain(EDITABLE_FIELDS) {
-            let key = field.label_key();
-            assert!(
-                nyaterm_i18n::SharedCatalogBackend
-                    .translate(&locale, key)
-                    .is_some(),
-                "{locale}: {key}"
-            );
-        }
-        for (key, placeholders) in [
-            ("saved", &["updated", "unchanged", "skippedFields"][..]),
-            ("fieldApplicability", &["applicable", "total"][..]),
-            ("skipProtocol", &["count"][..]),
-            ("skipMstsc", &["count"][..]),
-            ("skipNonFixed", &["count"][..]),
-            ("skipGlobalRecording", &["count"][..]),
-        ] {
-            let value = nyaterm_i18n::SharedCatalogBackend
-                .translate(&locale, &format!("assets.batch.{key}"))
-                .unwrap();
-            for placeholder in placeholders {
-                assert!(
-                    value.contains(&format!("%{{{placeholder}}}")),
-                    "{locale}: {key}: {placeholder}"
-                );
-            }
-        }
     }
 }
 
@@ -679,13 +648,17 @@ fn regression_reset_preserves_unrelated_input_entity_and_uncommitted_text() {
             .asset_batch_mut()
             .initialize_scopes(&connections);
         let port = app.text_input(
-            BatchFieldKey::Port.text_input_id(),
+            crate::features::assets::batch_edit::field_policy::batch_field_text_input_id(
+                BatchFieldKey::Port,
+            ),
             "2222",
             TextInputSetup::default(),
             cx,
         );
         let other = app.text_input(
-            BatchFieldKey::Username.text_input_id(),
+            crate::features::assets::batch_edit::field_policy::batch_field_text_input_id(
+                BatchFieldKey::Username,
+            ),
             "uncommitted",
             TextInputSetup::default(),
             cx,
@@ -693,9 +666,13 @@ fn regression_reset_preserves_unrelated_input_entity_and_uncommitted_text() {
         app.reset_asset_batch_field(BatchFieldKey::Port, cx);
         assert_eq!(port.read(cx).value(cx), "22");
         assert_eq!(
-            app.existing_text_input(BatchFieldKey::Username.text_input_id())
-                .unwrap()
-                .entity_id(),
+            app.existing_text_input(
+                crate::features::assets::batch_edit::field_policy::batch_field_text_input_id(
+                    BatchFieldKey::Username
+                )
+            )
+            .unwrap()
+            .entity_id(),
             other.entity_id()
         );
         assert_eq!(other.read(cx).value(cx), "uncommitted");

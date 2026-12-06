@@ -114,7 +114,9 @@ impl NyaTermApp {
             .relative()
             .border_r_1()
             .border_color(rgb(palette.border))
-            .when(!active, |this| this.border_b_1())
+            .when(!active && !self.workspace_title_tabs_integrated(), |this| {
+                this.border_b_1()
+            })
             .bg(if active {
                 self.shell_surface_color(palette.hover)
             } else {
@@ -300,7 +302,9 @@ impl NyaTermApp {
             .relative()
             .border_r_1()
             .border_color(rgb(palette.border))
-            .when(!active, |this| this.border_b_1())
+            .when(!active && !self.workspace_title_tabs_integrated(), |this| {
+                this.border_b_1()
+            })
             .bg(if active {
                 rgba((accent << 8) | 0x24)
             } else {
@@ -532,6 +536,9 @@ impl NyaTermApp {
             .cloned()
             .collect::<Vec<_>>();
         let sync_state = self.sync_input.tab_sync_state(&terminal_ids);
+        let send_preview = terminal_ids
+            .iter()
+            .any(|id| self.send_command_target_preview(id));
         let accent_color = if is_active {
             custom_color.unwrap_or(palette.primary)
         } else if let Some(custom_color) = custom_color {
@@ -605,7 +612,7 @@ impl NyaTermApp {
             .group(tab_group_name.clone())
             // Keep the strip height definite for the title's hover-card host
             // and fixed-size trailing actions.
-            .h(px(36.))
+            .h(px(self.workspace_tab_height()))
             .min_w(px(SESSION_TAB_MIN_WIDTH))
             .max_w(px(SESSION_TAB_MAX_WIDTH))
             .flex_none()
@@ -617,7 +624,19 @@ impl NyaTermApp {
             .relative()
             .border_r_1()
             .border_color(rgb(palette.border))
-            .when(!is_active, |this| this.border_b_1())
+            .when(send_preview, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .inset_0()
+                        .border_2()
+                        .border_color(rgb(palette.primary)),
+                )
+            })
+            .when(
+                !is_active && !self.workspace_title_tabs_integrated(),
+                |this| this.border_b_1(),
+            )
             .bg(bg)
             .when(is_disconnected, |this| this.opacity(0.78))
             .when(is_drag_source, |this| {
@@ -906,7 +925,13 @@ impl NyaTermApp {
         }
         let app = cx.weak_entity();
         let group = group_id.clone();
-        let view: gpui::AnyView = cx.new(|_| SessionTabStrip { app, group }).into();
+        let owner = cx.entity();
+        let view: gpui::AnyView = cx
+            .new(|cx| {
+                cx.observe(&owner, |_, _, cx| cx.notify()).detach();
+                SessionTabStrip { app, group }
+            })
+            .into();
         self.shell.set_tab_strip_view(group_id, view.clone());
         view.into_any_element()
     }
@@ -919,6 +944,13 @@ impl NyaTermApp {
     ) -> gpui::AnyElement {
         let palette = self.theme_palette();
         let shell_hover_bg = self.shell_surface_color(palette.hover);
+        let integrated_tabs = self.workspace_title_tabs_integrated();
+        let tab_height = self.workspace_tab_height();
+        let action_height = if integrated_tabs {
+            self.effective_ui_metrics().form_control_height()
+        } else {
+            tab_height - 1.
+        };
         let (tab_keys, _) = group_id
             .as_deref()
             .and_then(|group| self.shell.terminal_group_tabs(group))
@@ -1033,6 +1065,9 @@ impl NyaTermApp {
                 SessionStripTabId::Workspace(crate::models::WorkspaceTabId::Note(id)) => {
                     self.note_strip_tab(id, index, index + 1, group_active.as_deref(), cx)
                 }
+                SessionStripTabId::Workspace(crate::models::WorkspaceTabId::Browser(id)) => {
+                    self.browser_strip_tab(id, index, index + 1, group_active.as_deref(), cx)
+                }
                 SessionStripTabId::Workspace(crate::models::WorkspaceTabId::Plugin(key)) => {
                     self.plugin_strip_tab(key, index, group_active.as_deref(), cx)
                 }
@@ -1069,7 +1104,7 @@ impl NyaTermApp {
                     .h_full()
                     .min_w(px(SESSION_TAB_END_DROP_TARGET_MIN_WIDTH))
                     .flex_1()
-                    .border_b_1()
+                    .when(!integrated_tabs, |this| this.border_b_1())
                     .border_color(rgb(palette.border))
                     .hover(move |this| this.bg(shell_hover_bg))
                     .drag_over::<WorkspaceTabDragPayload>(move |this, payload, _, _| {
@@ -1104,7 +1139,7 @@ impl NyaTermApp {
                     )))
                     .h_full()
                     .flex_1()
-                    .border_b_1()
+                    .when(!integrated_tabs, |this| this.border_b_1())
                     .border_color(rgb(palette.border))
                     .drag_over::<WorkspaceTabDragPayload>(move |this, _, _, _| {
                         this.bg(shell_hover_bg)
@@ -1119,7 +1154,7 @@ impl NyaTermApp {
             );
         }
 
-        // Tauri TabBar trailing chrome: optional open-tabs overflow menu + new session menu.
+        // Integrated tabs share the title bar's bottom border and use inset actions.
         let open_tabs_menu = self.shell.open_tabs_menu_is_open()
             && (group_id.is_none() || self.current_terminal_group() == group_id);
         let new_session_anchor = group_id
@@ -1142,8 +1177,7 @@ impl NyaTermApp {
             .flex()
             .items_center()
             .gap_0()
-            .border_l_1()
-            .border_b_1()
+            .when(!integrated_tabs, |this| this.border_l_1().border_b_1())
             .border_color(rgb(palette.border));
 
         if show_open_tabs_menu {
@@ -1152,11 +1186,13 @@ impl NyaTermApp {
                     "workspace-open-tabs-menu-{}",
                     group_id.as_deref().unwrap_or("main")
                 )))
-                .size(px(SESSION_TAB_ACTION_SIZE))
+                .w(px(SESSION_TAB_ACTION_SIZE))
+                .h(px(action_height))
                 .flex()
                 .items_center()
                 .justify_center()
-                .border_r_1()
+                .when(!integrated_tabs, |this| this.border_r_1())
+                .when(integrated_tabs, |this| this.rounded_sm())
                 .border_color(rgb(palette.border))
                 .bg(if open_tabs_menu {
                     self.shell_surface_color(palette.hover)
@@ -1228,11 +1264,13 @@ impl NyaTermApp {
                 "workspace-new-session-menu-{}",
                 group_id.as_deref().unwrap_or("main")
             )))
-            .size(px(SESSION_TAB_ACTION_SIZE))
+            .w(px(SESSION_TAB_ACTION_SIZE))
+            .h(px(action_height))
             .flex()
             .items_center()
             .justify_center()
-            .border_r_1()
+            .when(!integrated_tabs, |this| this.border_r_1())
+            .when(integrated_tabs, |this| this.rounded_sm())
             .border_color(rgb(palette.border))
             .bg(if new_session_menu {
                 self.shell_surface_color(palette.hover)
@@ -1341,7 +1379,10 @@ impl NyaTermApp {
             });
 
         div()
-            .h(px(36.)) // Tauri TabBar: h-9
+            .h(px(tab_height))
+            .w_full()
+            .min_w_0()
+            .flex_none()
             .flex()
             .items_center()
             .bg(self.shell_surface_color(palette.surface))

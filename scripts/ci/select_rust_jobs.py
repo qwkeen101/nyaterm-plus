@@ -21,8 +21,9 @@ KNOWN_CRATES = frozenset({
     "nyaterm-file-browser-gpui",
     "nyaterm-ai-gpui",
     "nyaterm-notes-gpui",
+    "nyaterm-browser",
     "nyaterm-executor", "nyaterm-host-tools-gpui",
-    "nyaterm-i18n", "nyaterm-completion-runtime",
+    "nyaterm-i18n", "nyaterm-completion-runtime", "nyaterm-automation-runtime",
     "nyaterm-ai-client", "nyaterm-cloud-storage", "nyaterm-updater", "nyaterm-preview", "nyaterm-translation-client",
     "nyaterm-agent-client", "nyaterm-app", "nyaterm-core",
     "nyaterm-android", "nyaterm-desktop", "nyaterm-mcp",
@@ -86,7 +87,9 @@ def select_paths(paths: Iterable[str]) -> Selection:
         if (
             name in GLOBAL_CONFIG_NAMES
             or "/.cargo/" in f"/{path}"
-            or path in {".github/workflows/rust.yml", ".github/workflows/native-package.yml"}
+            or path in {".github/workflows/rust.yml", ".github/workflows/rust-tests.yml",
+                        ".github/workflows/release.yml", ".github/workflows/main-snapshot.yml",
+                        ".github/workflows/native-package.yml", ".config/nextest.toml"}
             or path.startswith((".github/actions/", "scripts/ci/"))
         ):
             selection.enable(OUTPUTS, f"Shared build/CI configuration: {description}")

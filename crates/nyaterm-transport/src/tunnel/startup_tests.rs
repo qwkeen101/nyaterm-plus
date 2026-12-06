@@ -24,6 +24,7 @@ fn stopping_a_tunnel_during_proxy_login_reaps_the_process_and_worker() {
                 )),
                 username: None,
                 password: None,
+                node_options: None,
             }),
             ..Default::default()
         };

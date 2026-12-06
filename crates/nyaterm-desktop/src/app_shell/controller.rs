@@ -31,12 +31,16 @@ mod auto_sync;
 mod bootstrap;
 mod configuration_replacement;
 pub(crate) mod idle_lock;
+#[cfg(any(target_os = "macos", test))]
+mod mcp_attention;
 pub(crate) mod mcp_http;
 pub(crate) mod native_menu;
+mod notes;
 mod restart;
 mod shutdown;
 #[cfg(test)]
 mod shutdown_tests;
+pub(super) mod system_notifications;
 #[cfg(test)]
 mod tab_drag_tests;
 mod tab_moves;
@@ -100,6 +104,7 @@ impl RecentActivationCache {
 }
 
 pub struct DesktopController {
+    notes_editor_preferences: notes::NotesEditorDefaults,
     pub(crate) ai_runtime: Result<crate::ai_runtime::AiRuntime, String>,
     runtime: AppRuntime,
     startup: AppShellStartup,
@@ -131,6 +136,8 @@ pub struct DesktopController {
     auto_sync: AutoSyncCoordinator,
     http_mcp: mcp_http::HttpMcpState,
     native_menu: native_menu::NativeMenuState,
+    #[cfg(target_os = "macos")]
+    mcp_attention: mcp_attention::McpApplicationAttention,
 }
 
 impl DesktopController {
@@ -148,9 +155,12 @@ impl DesktopController {
             .shared_store_runtime()
             .map_or(0, |store| store.sync_mutation_generation());
         Self {
+            notes_editor_preferences: Default::default(),
             ai_runtime: crate::ai_runtime::AiRuntime::new(),
             x11_service: crate::features::session::x11_service::X11Service::new(cx),
             native_menu: Default::default(),
+            #[cfg(target_os = "macos")]
+            mcp_attention: Default::default(),
             plugin_process: cx
                 .new(|cx| crate::features::plugins::PluginProcess::new(runtime.clone(), cx)),
             runtime,

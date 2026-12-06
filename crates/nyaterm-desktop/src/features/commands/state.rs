@@ -29,6 +29,9 @@ use nyaterm_core::completion::types::ShellCommandContext;
 use std::collections::HashMap;
 
 pub(in crate::features) struct CommandFeatureState {
+    pub(in crate::features) automation: super::automation::AutomationUiState,
+    pub(in crate::features) macros: super::terminal_macros::MacroFeatureState,
+    pub(in crate::features) scripts: super::terminal_scripts::ScriptFeatureState,
     catalog: CommandCatalogState,
     quick: QuickCommandFeatureState,
     history: Arc<[CommandHistoryEntry]>,
@@ -120,6 +123,9 @@ impl CommandFeatureState {
             init.completion_specs_dir,
         );
         Self {
+            automation: Default::default(),
+            macros: Default::default(),
+            scripts: Default::default(),
             catalog,
             quick: QuickCommandFeatureState::new(
                 init.sort_mode,
@@ -1622,6 +1628,7 @@ impl QuickCommandFeatureState {
 
 #[cfg(test)]
 mod tests {
+    use nyaterm_core::quick_command_script::variables::QuickCommandVariableDef;
     use std::{path::Path, sync::Arc};
 
     use gpui::TestAppContext;
@@ -1630,7 +1637,7 @@ mod tests {
     use crate::blocking_jobs::BlockingJobScheduler;
     use crate::models::{
         QuickCommandEditorState, QuickCommandImportPathPromptKind, QuickCommandSortMode,
-        QuickCommandVariableDef, QuickCommandVariablePromptState, QuickCommandViewMode,
+        QuickCommandVariablePromptState, QuickCommandViewMode,
     };
     use crate::test_support::{TestConfigDir, blocking_test_store};
 
@@ -1844,7 +1851,7 @@ mod tests {
 
     #[test]
     fn quick_editor_restores_millisecond_intervals_without_rounding() {
-        for interval_ms in [1, 15, 999, 1001, 60000] {
+        for interval_ms in [1, 15, 999, 1001, 60000, 300001, 3600000, u64::MAX] {
             let mut saved = command("milliseconds");
             saved.segmented_send = Some(nyaterm_core::QuickCommandSegmentedSend {
                 interval_ms,

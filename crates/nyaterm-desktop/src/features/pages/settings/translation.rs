@@ -1,3 +1,5 @@
+use crate::features::pages::settings::global_search::item as settings_search_item;
+use crate::features::pages::settings::settings_preference_section;
 use std::collections::HashMap;
 
 use gpui::{Context, FocusHandle, FontWeight, IntoElement, div, prelude::*, px, rgb, rgba};
@@ -10,7 +12,7 @@ use crate::features::translation::state::settings::{
 };
 use crate::models::TranslateInputField;
 
-use super::settings_form_section;
+use super::{settings_form_section, settings_preference_row};
 
 #[derive(Default)]
 pub(super) struct TranslationPanelFocus {
@@ -24,7 +26,9 @@ impl SettingsPanel {
     ) -> impl IntoElement {
         let palette = self.theme_palette();
         let view = self.translation.clone();
-        let compact = self.content_width < 480.;
+        let compact = self.content_width
+            - 2. * nyaterm_ui::presentation::forms::SETTINGS_PREFERENCE_GROUP_INSET_PX
+            < 480.;
         let select = self.form_select_control(
             "settings.translation.target-language",
             translation_target_languages()
@@ -49,46 +53,45 @@ impl SettingsPanel {
             .min_w_0()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_6()
             .child(
                 div()
                     .text_sm()
                     .text_color(rgb(palette.text_muted))
                     .child(t!("translationPreferences.description")),
             )
-            .child(settings_form_section(
-                palette,
-                Some(t!("translationPreferences.general")),
-                None,
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .flex()
-                    .gap_4()
-                    .when(compact, |row| row.flex_col())
-                    .when(!compact, |row| row.items_center().justify_between())
-                    .child(
-                        div()
-                            .min_w_0()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(div().text_sm().child(t!("settings.targetLanguage")))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(palette.text_muted))
-                                    .child(t!("translationPreferences.targetHint")),
-                            ),
-                    )
-                    .child(div().w(px(200.)).max_w_full().flex_none().child(select)),
+            .child(settings_search_item(
+                "translationPreferences.general",
+                settings_preference_section(
+                    palette,
+                    Some(t!("translationPreferences.general")),
+                    None,
+                    settings_search_item(
+                        "settings.targetLanguage",
+                        settings_preference_row(
+                            palette,
+                            self.content_width,
+                            t!("settings.targetLanguage"),
+                            Some(t!("translationPreferences.targetHint").into()),
+                            select,
+                        )
+                        .into_any_element(),
+                        cx,
+                    ),
+                )
+                .into_any_element(),
+                cx,
             ))
-            .child(settings_form_section(
-                palette,
-                Some(t!("settings.translationProviders")),
-                None,
-                div().w_full().min_w_0().flex().flex_col().children(rows),
+            .child(settings_search_item(
+                "settings.translationProviders",
+                settings_form_section(
+                    palette,
+                    Some(t!("settings.translationProviders")),
+                    None,
+                    div().w_full().min_w_0().flex().flex_col().children(rows),
+                )
+                .into_any_element(),
+                cx,
             ))
     }
 

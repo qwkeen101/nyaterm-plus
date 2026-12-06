@@ -3,6 +3,7 @@ mod ai;
 mod android;
 mod app_state;
 mod assets;
+mod browser;
 mod capability_runtime;
 mod commands;
 mod connections;
@@ -13,6 +14,7 @@ mod ftp;
 mod inspector;
 pub(crate) mod layout;
 mod mcp;
+mod native_surface;
 mod networktools;
 mod notes;
 mod pages;
@@ -37,6 +39,9 @@ pub(crate) fn cloud_sync_operation_lock() -> &'static std::sync::Mutex<()> {
 }
 mod sync_input;
 
+pub(crate) use mcp::approval_notifications::{
+    McpApprovalNotificationEffect, parse_mcp_approval_notification_tag,
+};
 pub(crate) use sync::{AutoSyncResult, AutoSyncTrigger, run_auto_sync};
 mod tab_transfer;
 mod terminal;

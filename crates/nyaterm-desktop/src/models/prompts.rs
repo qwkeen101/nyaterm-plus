@@ -81,6 +81,7 @@ pub(crate) enum AiInputField {
     ClaudeExecutable,
     ClaudeDefaultModel,
     ClaudeConfigDirectory,
+    AgentCustomInstructions,
 }
 
 impl CloudSyncInputField {
@@ -177,7 +178,7 @@ impl CloudSyncInputField {
 
 impl AiInputField {
     /// Every variant, so a text-input id can be mapped back to its field.
-    pub(crate) const ALL: [Self; 15] = [
+    pub(crate) const ALL: [Self; 16] = [
         Self::Model,
         Self::BaseUrl,
         Self::ApiKey,
@@ -193,6 +194,7 @@ impl AiInputField {
         Self::ClaudeExecutable,
         Self::ClaudeDefaultModel,
         Self::ClaudeConfigDirectory,
+        Self::AgentCustomInstructions,
     ];
 
     /// The stable part of this field's text-input id.
@@ -214,6 +216,7 @@ impl AiInputField {
             Self::ClaudeExecutable => "claude-executable",
             Self::ClaudeDefaultModel => "claude-default-model",
             Self::ClaudeConfigDirectory => "claude-config-directory",
+            Self::AgentCustomInstructions => "agent-custom-instructions",
         }
     }
 
@@ -458,6 +461,11 @@ pub(crate) enum KeywordHighlightPathPromptKind {
 #[derive(Debug)]
 pub(crate) enum KeywordHighlightPathPromptResult {
     Imported {
+        /// The merged configuration as persisted by the import itself. The
+        /// settings state must adopt it synchronously (before the open draft
+        /// is rebased) or the draft baseline stays stale and every later
+        /// apply fails the optimistic-concurrency check (#1449).
+        config: nyaterm_core::KeywordHighlightConfig,
         imported_rules: usize,
         updated_rules: usize,
         total_rules: usize,

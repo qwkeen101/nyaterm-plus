@@ -112,6 +112,18 @@ impl From<StorageError> for StoreOperationError {
             _ => None,
         };
         let category = match &error {
+            StorageError::TerminalMacro(error) => match error {
+                nyaterm_core::terminal_macro::MacroError::ArchiveLimit => "macro_size_limit",
+                nyaterm_core::terminal_macro::MacroError::CategoryConflict => {
+                    "macro_category_conflict"
+                }
+                nyaterm_core::terminal_macro::MacroError::MetadataConflict => {
+                    "macro_metadata_conflict"
+                }
+                nyaterm_core::terminal_macro::MacroError::NotFound => "macro_not_found",
+                nyaterm_core::terminal_macro::MacroError::Unsupported => "macro_unsupported",
+                _ => "macro_invalid",
+            },
             StorageError::PortableSnapshot(
                 nyaterm_core::PortableSnapshotError::LocalReplicaPayloadTooLarge { .. },
             ) => "replica_payload_too_large",
@@ -1139,8 +1151,11 @@ fn aggregate_barrier_failures(
 
 #[derive(Clone)]
 pub struct BootstrapSnapshot {
+    pub notes_editor_preferences:
+        nyaterm_core::models::notes::editor_preferences::NotesEditorPreferences,
     pub database_path: PathBuf,
     pub connections: Vec<SavedConnection>,
+    pub skipped_connections: usize,
     pub custom_icons: Vec<nyaterm_core::models::sessions::ConnectionCustomIcon>,
     pub connection_groups: Vec<Group>,
     pub ssh_keys: Vec<SshKey>,
@@ -1281,7 +1296,7 @@ impl LoadBootstrap {
     /// Read-only bootstrap load, also usable from jobs that only hold a shared
     /// store reference.
     pub fn load(self, store: &ConnectionStore) -> Result<BootstrapSnapshot, StorageError> {
-        let sessions = store.load_sessions()?;
+        let (sessions, skipped_connections) = store.load_sessions_with_report()?;
         let quick_commands = store.load_quick_commands()?;
         let ai_history = store.load_ai_history()?;
         let workspace_restore = store.load_workspace_restore_manifest()?;
@@ -1295,8 +1310,12 @@ impl LoadBootstrap {
             .map(|workspace| workspace.sessions.open_tabs.clone())
             .unwrap_or_default();
         Ok(BootstrapSnapshot {
+            // A damaged optional UI preference must not prevent database startup.
+            // The original document remains untouched until a valid field update.
+            notes_editor_preferences: store.load_notes_editor_preferences().unwrap_or_default(),
             database_path: store.db_path().to_path_buf(),
             connections: sessions.connections,
+            skipped_connections: skipped_connections.len(),
             custom_icons: sessions.custom_icons,
             connection_groups: sessions.groups,
             ssh_keys: store.list_ssh_keys()?,
@@ -1329,6 +1348,34 @@ impl LoadBootstrap {
 }
 
 impl StoreRequest for LoadBootstrap {
+    type Response = BootstrapSnapshot;
+
+    fn domain(&self) -> StoreDomain {
+        StoreDomain::Bootstrap
+    }
+
+    fn execute(self, store: &mut ConnectionStore) -> Result<Self::Response, StorageError> {
+        self.load(&*store)
+    }
+}
+
+/// Bootstrap with a desktop-supplied system language for a fresh settings
+/// document. An explicit stored `ui.language` always wins.
+#[derive(Debug, Clone)]
+pub struct LoadBootstrapWithLanguage(pub String);
+
+impl LoadBootstrapWithLanguage {
+    pub(crate) fn load(self, store: &ConnectionStore) -> Result<BootstrapSnapshot, StorageError> {
+        // Language detection must never turn a read-only or full data directory
+        // into a bootstrap failure. If the one-time write cannot be persisted,
+        // keep the stored summary as-is and continue starting. The desktop can
+        // still show the fallback language and the user can choose explicitly.
+        let _ = store.ensure_ui_language(&self.0);
+        LoadBootstrap.load(store)
+    }
+}
+
+impl StoreRequest for LoadBootstrapWithLanguage {
     type Response = BootstrapSnapshot;
 
     fn domain(&self) -> StoreDomain {

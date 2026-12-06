@@ -773,6 +773,23 @@ impl ConnectionStore {
         })
     }
 
+    /// Store a first-launch UI language only when the document has none.
+    ///
+    /// `AppSettingsSummary::language` falls back to `en`, so the summary alone
+    /// cannot distinguish a user choice from the default. The caller supplies the
+    /// system-derived language after normalizing it; an explicit stored language
+    /// always wins.
+    pub(crate) fn ensure_ui_language(&self, language: &str) -> Result<(), StorageError> {
+        let mut value = self.load_settings_value()?;
+        if language_configured(&value) {
+            return Ok(());
+        }
+        let language = language.trim();
+        let language = if language.is_empty() { "en" } else { language };
+        set_nested_json_string(&mut value, &["ui", "language"], language.to_string());
+        self.save_settings_value(&value)
+    }
+
     pub fn verify_master_password(&self, password: &str) -> Result<bool, StorageError> {
         Ok(self.master_password_matches(password)?.unwrap_or(true))
     }
@@ -2124,6 +2141,38 @@ impl ConnectionStore {
         })
     }
 
+    /// Update one window's auxiliary layout without replacing its sessions or other windows.
+    pub fn save_workspace_ui_state(
+        &self,
+        workspace_id: WorkspaceId,
+        mut ui: WorkspaceUiState,
+    ) -> Result<(), StorageError> {
+        let mut manifest = self.load_workspace_restore_manifest()?;
+        if let Some(profiles) = &ui.layout_profiles
+            && profiles.is_supported()
+        {
+            let panels = profiles.profile(&profiles.effective_mode()).panels.clone();
+            panels.apply_to_ui(&mut ui);
+        }
+        if let Some(workspace) = manifest
+            .workspaces
+            .iter_mut()
+            .find(|entry| entry.id == workspace_id)
+        {
+            ui.preserve_unknown_from(&workspace.ui);
+            workspace.ui = ui;
+            workspace.revision = workspace.revision.saturating_add(1);
+        } else {
+            let mut workspace = WorkspaceRestoreState::empty(workspace_id);
+            workspace.ui = ui;
+            manifest.workspaces.push(workspace);
+        }
+        if manifest.most_recent_workspace_id.is_none() {
+            manifest.most_recent_workspace_id = Some(workspace_id);
+        }
+        self.save_workspace_restore_manifest(&manifest)
+    }
+
     pub fn save_workspace_restore_manifest(
         &self,
         manifest: &WorkspaceRestoreManifest,
@@ -2239,6 +2288,29 @@ impl ConnectionStore {
                 &["ui", "panel_stack_sizes"],
                 serde_json::to_value(&workspace.ui.panel_stack_sizes)?,
             );
+            if let Some(profiles) = &workspace.ui.layout_profiles
+                && profiles.is_supported()
+            {
+                let activity = &profiles.profile(&profiles.effective_mode()).activity_bar;
+                for (key, entries) in [
+                    ("left_top", &activity.left_top),
+                    ("left_bottom", &activity.left_bottom),
+                    ("right_top", &activity.right_top),
+                    ("right_bottom", &activity.right_bottom),
+                    ("hidden_items", &activity.hidden_items),
+                ] {
+                    set_nested_json_value(
+                        &mut value,
+                        &["ui", "activity_bar_layout", key],
+                        string_vec_json_value(entries, 32),
+                    );
+                }
+                set_nested_json_value(
+                    &mut value,
+                    &["ui", "activity_bar_layout", "show_labels"],
+                    serde_json::Value::Bool(activity.show_labels),
+                );
+            }
         }
         self.save_settings_value(&value)
     }
@@ -2929,6 +3001,12 @@ fn u32_map_json_value(map: &HashMap<String, u32>) -> serde_json::Value {
     serde_json::Value::Object(object)
 }
 
+fn language_configured(value: &serde_json::Value) -> bool {
+    json_path(value, &["ui", "language"])
+        .and_then(serde_json::Value::as_str)
+        .is_some_and(|language| !language.trim().is_empty())
+}
+
 /// Preserve extension fields, including records for newer source kinds, when an
 /// older client updates its own presentation settings. Explicit nulls still clear
 /// stale raw-path tokens when the corresponding display path changes.
@@ -3007,5 +3085,56 @@ mod file_manager_tests {
         assert_eq!(directories[0]["source"]["extension"], 2);
         assert!(directories[0]["raw_path_token"].is_null());
         assert_eq!(directories[1]["path"], "/untouched");
+    }
+}
+
+#[cfg(test)]
+mod language_tests {
+    use super::language_configured;
+    use crate::storage::ConnectionStore;
+    use nyaterm_core::test_support::TestTempDir;
+    use serde_json::json;
+
+    #[test]
+    fn ensure_ui_language_writes_only_when_missing() {
+        let dir = TestTempDir::new("nyaterm-ui-language");
+        let store = ConnectionStore::open(dir.path()).unwrap();
+        store.ensure_ui_language("zh-CN").unwrap();
+        assert_eq!(store.load_app_settings_summary().unwrap().language, "zh-CN");
+        store.ensure_ui_language("fr").unwrap();
+        assert_eq!(store.load_app_settings_summary().unwrap().language, "zh-CN");
+    }
+
+    #[test]
+    fn bootstrap_language_request_respects_explicit_choice_and_persists_detection() {
+        let explicit_dir = TestTempDir::new("nyaterm-ui-language-explicit");
+        let explicit = ConnectionStore::open(explicit_dir.path()).unwrap();
+        explicit
+            .save_settings_value(&json!({"ui": {"language": "en"}}))
+            .unwrap();
+        let snapshot = crate::runtime::LoadBootstrapWithLanguage("zh-CN".into())
+            .load(&explicit)
+            .unwrap();
+        assert_eq!(snapshot.settings.language, "en");
+
+        let fresh_dir = TestTempDir::new("nyaterm-ui-language-fresh");
+        let fresh = ConnectionStore::open(fresh_dir.path()).unwrap();
+        let snapshot = crate::runtime::LoadBootstrapWithLanguage("zh-CN".into())
+            .load(&fresh)
+            .unwrap();
+        assert_eq!(snapshot.settings.language, "zh-CN");
+        assert_eq!(fresh.load_app_settings_summary().unwrap().language, "zh-CN");
+    }
+
+    #[test]
+    fn explicit_language_requires_a_non_empty_string() {
+        assert!(!language_configured(&json!({})));
+        assert!(!language_configured(&json!({"ui": {}})));
+        assert!(!language_configured(&json!({"ui": {"language": ""}})));
+        assert!(!language_configured(&json!({"ui": {"language": "   "}})));
+        assert!(!language_configured(&json!({"ui": {"language": null}})));
+        assert!(!language_configured(&json!({"ui": {"language": 1}})));
+        assert!(language_configured(&json!({"ui": {"language": "en"}})));
+        assert!(language_configured(&json!({"ui": {"language": "zh-CN"}})));
     }
 }

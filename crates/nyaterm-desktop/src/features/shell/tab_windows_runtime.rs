@@ -31,7 +31,7 @@ impl NyaTermApp {
         );
         // The settings tab has no session or document behind it; the draft is
         // what keeps it alive.
-        if self.shell.has_settings_draft() {
+        if self.settings.has_settings_draft() {
             live_ids.push(crate::models::WorkspaceTabId::settings_key());
         }
         live_ids.extend(
@@ -42,6 +42,7 @@ impl NyaTermApp {
                 .map(|key| crate::models::WorkspaceTabId::Plugin(key).layout_key()),
         );
         live_ids.extend(self.notes.workspace_keys());
+        live_ids.extend(self.browser.tab_keys());
         let preferred = self.current_terminal_group();
         let active = self.active_workspace_tab();
         self.shell
@@ -71,7 +72,7 @@ impl NyaTermApp {
                 .workspaces()
                 .map(|(id, _)| crate::models::WorkspaceTabId::FileManager(id.clone()).layout_key()),
         );
-        if self.shell.has_settings_draft() {
+        if self.settings.has_settings_draft() {
             tab_ids.push(crate::models::WorkspaceTabId::settings_key());
         }
         tab_ids.extend(
@@ -82,6 +83,7 @@ impl NyaTermApp {
                 .map(|key| crate::models::WorkspaceTabId::Plugin(key).layout_key()),
         );
         tab_ids.extend(self.notes.workspace_keys());
+        tab_ids.extend(self.browser.tab_keys());
         let active = self.active_workspace_tab();
         self.shell.ensure_terminal_windows_root(tab_ids, active);
     }

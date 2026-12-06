@@ -23,7 +23,6 @@ use crate::theme::ThemePalette;
 use crate::widgets::{small_button, svg_icon_button};
 
 use super::presentation::AiResponsePhase;
-use crate::features::runtime_jobs::AiAgentStepView;
 
 mod actions;
 mod activity;
@@ -36,7 +35,6 @@ mod content;
 mod context_bar;
 mod execution;
 pub(super) mod harness;
-mod index;
 pub(super) mod layout;
 mod messages;
 mod reasoning;
@@ -46,7 +44,7 @@ mod tool_call;
 mod transcript;
 use components::ai_setup_step;
 use layout::{AiComposerLayout, AiPanelLayout, COMPOSER_HEIGHT_MAX};
-use transcript::{AiTranscriptRow, AiTranscriptUpdate};
+use transcript::{AiTranscriptRow, transcript_update};
 
 /// Handle id shared by the snapshot chrome flags and the shell's delayed-hover
 /// machinery, which lives on the app rather than inside this entity.
@@ -54,6 +52,7 @@ pub(in crate::features) const AI_COMPOSER_RESIZE_HANDLE_ID: &str = "ai-composer-
 
 #[derive(Clone, Copy)]
 pub(in crate::features) struct AiPanelChrome {
+    pub metrics: nyaterm_ui::sizing::UiMetrics,
     pub palette: ThemePalette,
     pub transparent_surface: Rgba,
     pub surface: Rgba,
@@ -83,20 +82,16 @@ pub(in crate::features) struct AiTargetSession {
     pub label: String,
 }
 
-#[derive(Clone, PartialEq, Eq)]
-pub(in crate::features) struct AiAgentStepPresentation {
-    pub step: AiAgentStepView,
-    pub thought_open: bool,
-    pub output_open: bool,
-}
+pub(in crate::features) use nyaterm_ai_gpui::transcript::AiAgentStepPresentation;
 
 #[derive(Clone)]
 pub(in crate::features) struct AiPanelSnapshot {
-    index: Arc<index::AiSnapshotIndex>,
+    pub window_pending_count: usize,
+    index: Arc<nyaterm_ai_gpui::transcript::TranscriptIndex>,
     pub native_run: Option<super::state::harness::NativeRunView>,
     pub native_approvals: Arc<[NativeCapabilityApproval]>,
     pub acp_approvals: Arc<[nyaterm_core::ai::external_agents::AcpPermissionView]>,
-    pub native_answer_inputs: Vec<Entity<nyaterm_ui::NyaInputState>>,
+    pub native_questionnaire: Option<Entity<nyaterm_ui::questionnaire::NyaQuestionnaireState>>,
     pub chrome: AiPanelChrome,
     pub ui_font_family: SharedString,
     pub enabled: bool,
@@ -137,6 +132,7 @@ pub(in crate::features) struct AiPanelSnapshot {
     pub expanded_command_scripts: Arc<[String]>,
     pub agent_history_expanded: bool,
     pub expanded_execution_groups: Arc<[String]>,
+    pub expanded_execution_plans: Arc<[String]>,
     pub command_cards: Arc<[AiCommandCard]>,
     pub agent_steps: Arc<[AiAgentStepPresentation]>,
     pub target_sessions: Arc<[AiTargetSession]>,
@@ -185,10 +181,15 @@ pub(in crate::features) struct AiPanel {
     model_scroll: ScrollHandle,
     history_scroll: ScrollHandle,
     picker_reveal_pending: bool,
-    focused_question: Option<(String, String)>,
+    focused_question: Option<(
+        String,
+        String,
+        Entity<nyaterm_ui::questionnaire::NyaQuestionnaireState>,
+    )>,
     layout: AiPanelLayout,
     composer_layout: AiComposerLayout,
     prompt_observation: Option<Subscription>,
+    questionnaire_observation: Option<Subscription>,
     reasoning_slider: Option<reasoning::ReasoningSlider>,
     #[cfg(test)]
     paint_count: usize,
@@ -197,6 +198,44 @@ pub(in crate::features) struct AiPanel {
 }
 
 impl AiPanel {
+    pub(in crate::features) fn window_pending_count(&self) -> usize {
+        self.snapshot
+            .as_ref()
+            .map_or(0, |snapshot| snapshot.window_pending_count)
+    }
+
+    pub(in crate::features) fn reveal_pending_request(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.transcript_rows.iter().position(|row| {
+            matches!(
+                row,
+                AiTranscriptRow::AcpApproval { .. } | AiTranscriptRow::NativeApproval { .. }
+            ) || matches!(row, AiTranscriptRow::NativeRun { .. })
+                && self
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.native_run.as_ref())
+                    .is_some_and(|run| {
+                        run.status == nyaterm_core::ai::harness::AgentRunStatus::WaitingForUser
+                    })
+        }) {
+            self.transcript_scroll.update(cx, |scroll, cx| {
+                scroll.scroll_to_item(index, cx);
+            });
+        }
+        if let Some(questionnaire) = self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.native_questionnaire.as_ref())
+        {
+            questionnaire.update(cx, |state, cx| state.focus(window, cx));
+        }
+        cx.notify();
+    }
+
     pub(in crate::features) fn new(app: WeakEntity<NyaTermApp>, cx: &mut Context<Self>) -> Self {
         let transcript_scroll = cx.new(|cx| NyaMessageScrollerState::new(0, cx));
         cx.observe(&transcript_scroll, |_, _, cx| cx.notify())
@@ -218,6 +257,7 @@ impl AiPanel {
             layout: AiPanelLayout::default(),
             composer_layout: AiComposerLayout::default(),
             prompt_observation: None,
+            questionnaire_observation: None,
             reasoning_slider: None,
             #[cfg(test)]
             paint_count: 0,
@@ -239,13 +279,34 @@ impl AiPanel {
             self.prompt_observation =
                 Some(cx.observe(&snapshot.prompt_input, |_, _, cx| cx.notify()));
         }
+        if self
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.native_questionnaire.as_ref())
+            != snapshot.native_questionnaire.as_ref()
+        {
+            self.questionnaire_observation = snapshot.native_questionnaire.as_ref().map(|state| {
+                cx.observe(state, |panel, _, cx| {
+                    if let Some(index) = panel.transcript_rows.iter().position(|row| {
+                        matches!(row, AiTranscriptRow::NativeRun { history: false, .. })
+                    }) {
+                        panel.transcript_scroll.update(cx, |scroll, cx| {
+                            scroll.remeasure_items(index..index + 1, cx);
+                        });
+                    }
+                    cx.notify();
+                })
+            });
+        }
         self.sync_reasoning_slider(&snapshot, cx);
-        snapshot.index = Arc::new(index::AiSnapshotIndex::build(&snapshot));
+        snapshot.index = Arc::new(nyaterm_ai_gpui::transcript::TranscriptIndex::build(
+            &snapshot.transcript_view(),
+        ));
         self.refresh_content(&snapshot, cx);
         self.refresh_command_syntax(&snapshot, cx);
         self.refresh_texts(&snapshot, cx);
-        let rows = AiTranscriptRow::project(&snapshot);
-        let update = AiTranscriptUpdate::between(
+        let rows = AiTranscriptRow::project(&snapshot.transcript_view());
+        let update = transcript_update(
             self.snapshot.as_ref(),
             &snapshot,
             &self.transcript_rows,
@@ -355,7 +416,13 @@ impl AiPanel {
             .and_then(|snapshot| snapshot.prompt_input.read(cx).textarea_min_height(cx))
             .unwrap_or(px(38.));
         self.composer_layout
-            .limits(minimum)
+            .limits_with_metrics(
+                minimum,
+                self.snapshot
+                    .as_ref()
+                    .map(|snapshot| snapshot.chrome.metrics)
+                    .unwrap_or_default(),
+            )
             .map_or(COMPOSER_HEIGHT_MAX, |limits| limits.prompt)
     }
 
@@ -1477,16 +1544,18 @@ impl AiPanel {
             grouped[group].1.push(session);
         }
         let mut search_input = snapshot.history_search_input.as_ref().map(|field| {
-            NyaSearchInput::new("ai-history-search", field).on_key_down(cx.listener(
-                |panel, event: &gpui::KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        cx.stop_propagation();
-                        panel.with_app(cx, |app, cx| {
-                            app.close_ai_history(window, cx);
-                        });
-                    }
-                },
-            ))
+            NyaSearchInput::new("ai-history-search", field)
+                .metrics(snapshot.chrome.metrics)
+                .on_key_down(
+                    cx.listener(|panel, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            panel.with_app(cx, |app, cx| {
+                                app.close_ai_history(window, cx);
+                            });
+                        }
+                    }),
+                )
         });
         if !snapshot.history_query.is_empty()
             && let Some(input) = search_input.take()
@@ -1579,7 +1648,7 @@ impl AiPanel {
                                     let id = session.id.clone();
                                     move || format!("ai-history-session-{id}")
                                 })
-                                .h(px(32.))
+                                .min_h(px(snapshot.chrome.metrics.choose(32., 28.)))
                                 .px_2()
                                 .rounded_md()
                                 .flex()
@@ -1837,15 +1906,28 @@ impl gpui::Render for AiPanel {
                 window.focus(&focus, cx);
             }
         }
+        if let Some((_, _, previous)) = &self.focused_question
+            && self
+                .snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.native_questionnaire.as_ref())
+                != Some(previous)
+        {
+            previous.update(cx, |state, cx| state.deactivate(window, cx));
+        }
         if let Some(snapshot) = &self.snapshot
             && let Some(view) = snapshot.native_run.as_ref().filter(|view| {
                 view.status == nyaterm_core::ai::harness::AgentRunStatus::WaitingForUser
             })
-            && let (Some(call_id), Some(input)) =
-                (&view.call_id, snapshot.native_answer_inputs.first())
+            && let (Some(call_id), Some(questionnaire)) =
+                (&view.call_id, snapshot.native_questionnaire.as_ref())
         {
             let key = (view.run_id.clone(), call_id.clone());
-            if self.focused_question.as_ref() != Some(&key) {
+            if self
+                .focused_question
+                .as_ref()
+                .is_none_or(|(run, call, _)| (run, call) != (&key.0, &key.1))
+            {
                 if let Some(index) = self.transcript_rows.iter().position(|row| {
                     matches!(row, AiTranscriptRow::NativeRun { run_id, .. } if run_id == &view.run_id)
                 }) {
@@ -1853,9 +1935,17 @@ impl gpui::Render for AiPanel {
                         scroll.scroll_to_item(index, cx);
                     });
                 }
-                window.focus(&input.read(cx).focus_handle(), cx);
-                self.focused_question = Some(key);
+                questionnaire.update(cx, |state, cx| state.focus(window, cx));
+                self.focused_question = Some((key.0, key.1, questionnaire.clone()));
             }
+        } else if let Some((run_id, _, _)) = self.focused_question.take()
+            && let Some(snapshot) = &self.snapshot
+            && snapshot
+                .native_run
+                .as_ref()
+                .is_some_and(|view| view.run_id == run_id)
+        {
+            window.focus(&snapshot.prompt_input.read(cx).focus_handle(), cx);
         }
         // The virtual list detects width changes itself. Font metrics and
         // translated labels also invalidate heights of off-screen rows.

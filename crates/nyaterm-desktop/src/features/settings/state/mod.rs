@@ -11,9 +11,10 @@ use crate::features::settings::catalog::{SettingsMasterPasswordState, StoreStatu
 use crate::models::KeywordHighlightEditorField;
 use gpui::FocusHandle;
 use nyaterm_core::{AppSettingsSummary, KeywordHighlightConfig};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 mod appearance;
+mod draft;
 mod keybindings;
 mod keyword_highlights;
 mod persistence;
@@ -21,11 +22,16 @@ mod prompts;
 mod search_engines;
 mod security;
 mod values;
+mod workspace_layout;
 
+pub(in crate::features) use draft::SettingsDraftSnapshot;
 pub(in crate::features) use keybindings::KeybindingPresentationState;
 pub(in crate::features) use keyword_highlights::KeywordHighlightPresentationState;
 pub(in crate::features) use persistence::SettingsPersistenceDomain;
 pub(in crate::features) use search_engines::{SearchEngineMenu, SearchEnginePresentationState};
+pub(in crate::features) use workspace_layout::{
+    SettingsWorkspaceLayoutDraft, WorkspaceLayoutPreferenceDraft,
+};
 
 pub(in crate::features) struct SettingsFeatureState {
     /// Compatibility-sensitive values loaded and persisted through `nyaterm-core`.
@@ -40,7 +46,7 @@ pub(in crate::features) struct SettingsFeatureState {
     keybindings: KeybindingSettingsState,
     prompts: SettingsPromptState,
     persistence: HashMap<SettingsPersistenceDomain, SettingsPersistenceSlot>,
-    draft_dirty_domains: HashSet<SettingsPersistenceDomain>,
+    draft: draft::SettingsDraftState,
     panel_refresh_requested: bool,
 }
 
@@ -166,7 +172,7 @@ impl SettingsFeatureState {
             },
             prompts: SettingsPromptState::default(),
             persistence: HashMap::new(),
-            draft_dirty_domains: HashSet::new(),
+            draft: Default::default(),
             panel_refresh_requested: false,
         }
     }

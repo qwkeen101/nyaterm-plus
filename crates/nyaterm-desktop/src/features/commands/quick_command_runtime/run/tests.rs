@@ -238,6 +238,29 @@ impl WireFixture {
         self.cx.run_until_parked();
     }
 
+    fn wait_for_staged_progress(&mut self, expected: Option<u64>) {
+        // A two-millisecond UI budget can yield between broadcast targets.
+        // Service continuation timers before observing wire bytes or changing
+        // prompt sensitivity, without skipping the next one-second pause.
+        for _ in 0..100 {
+            self.cx.run_until_parked();
+            let actual = self
+                .cx
+                .read(|cx| self.app.read(cx).commands.staged_send_progress());
+            if actual == expected {
+                return;
+            }
+            if let Some(expected) = expected {
+                assert!(
+                    actual.is_some_and(|actual| actual < expected),
+                    "staged send passed expected progress {expected}: {actual:?}"
+                );
+            }
+            self.cx.executor().advance_clock(Duration::from_millis(1));
+        }
+        panic!("staged send did not reach {expected:?}");
+    }
+
     fn wait_for_send_command_progress(&mut self, expected: u32) {
         // A UI time slice may end between targets. Drive the continuation timer
         // without advancing far enough to start the next one-second round.
@@ -451,11 +474,12 @@ fn segmented_lines_preserve_variable_paths_and_reach_all_targets_with_intervals(
         app.commands.set_quick_variable_value(0, "C:\\temp".into());
         app.submit_quick_command_variable_prompt(cx);
     });
-    fixture.cx.run_until_parked();
+    fixture.wait_for_staged_progress(Some(2));
     for index in 0..2 {
         fixture.assert_wire(index, b"cd C:\\temp\r");
     }
     fixture.advance();
+    fixture.wait_for_staged_progress(None);
     for index in 0..2 {
         fixture.assert_wire(index, b"next\r");
     }
@@ -677,14 +701,17 @@ fn staged_quick_command_history_suppresses_sensitive_line_per_target() {
         }
     });
     fixture.send(r"echo foo\pbar\r\pnext");
+    fixture.wait_for_staged_progress(Some(2));
     fixture.cx.update_entity(&fixture.app, |app, _| {
         app.observe_recording_prompt_output(&fixture.ids[1], "Password: ");
     });
     fixture.advance();
+    fixture.wait_for_staged_progress(Some(4));
     fixture.cx.update_entity(&fixture.app, |app, _| {
         app.observe_recording_prompt_output(&fixture.ids[1], "\r\nuser@host:~$ ");
     });
     fixture.advance();
+    fixture.wait_for_staged_progress(None);
     for index in 0..2 {
         fixture.assert_wire(index, b"echo foobar\rnext\r");
     }
@@ -956,13 +983,13 @@ fn zero_interval_long_script_yields_before_completion_and_stops_on_competing_inp
 }
 
 #[test]
-fn explicit_stop_wakes_a_sixty_second_delay_without_advancing_the_clock() {
+fn explicit_stop_wakes_the_maximum_interval_without_advancing_the_clock() {
     let mut fixture = WireFixture::new(1);
     fixture.cx.update_entity(&fixture.app, |app, cx| {
         let mut command = command_with_execution_mode(Some("append"));
         command.command = "one\ntwo".into();
         command.segmented_send = Some(nyaterm_core::QuickCommandSegmentedSend {
-            interval_ms: 60_000,
+            interval_ms: u64::MAX,
             ..Default::default()
         });
         app.commands
@@ -1009,6 +1036,41 @@ fn unsupported_segmented_record_is_not_sent_and_keeps_its_payload() {
         assert!(app.commands.staged_send_progress().is_none());
     });
     fixture.cx.run_until_parked();
+    fixture.assert_wire(0, b"");
+}
+
+#[test]
+fn command_send_maximum_repeat_interval_stays_pending_and_stops_immediately() {
+    use crate::send_command::SendCommandControlFocus;
+    let mut fixture = WireFixture::new(1);
+    fixture.cx.update_entity(&fixture.app, |app, cx| {
+        app.send_command.apply_draft("tick".into());
+        app.send_command
+            .apply_control_input(SendCommandControlFocus::Count, "2".into());
+        app.send_command.apply_control_input(
+            SendCommandControlFocus::Interval,
+            nyaterm_core::send_command::format_interval_ms(u64::MAX),
+        );
+        app.send_bottom_command(false, cx);
+    });
+    fixture.cx.run_until_parked();
+    fixture.assert_wire(0, b"tick\r");
+    fixture
+        .cx
+        .executor()
+        .advance_clock(Duration::from_secs(120));
+    fixture.cx.run_until_parked();
+    fixture.assert_wire(0, b"");
+    fixture.cx.update_entity(&fixture.app, |app, cx| {
+        assert!(app.send_command.is_sending());
+        assert_eq!(app.send_command.presentation(cx).completed, 1);
+        app.stop_send_command(cx);
+    });
+    fixture.cx.run_until_parked();
+    fixture.cx.update_entity(&fixture.app, |app, _| {
+        assert!(!app.send_command.is_sending());
+    });
+    fixture.advance();
     fixture.assert_wire(0, b"");
 }
 
@@ -1077,7 +1139,7 @@ fn command_send_selected_targets_ignore_sync_receive_and_stay_pinned_across_roun
             .apply_control_input(SendCommandControlFocus::Count, "2".into());
         app.send_bottom_command(false, cx);
     });
-    fixture.cx.run_until_parked();
+    fixture.wait_for_send_command_progress(2);
     fixture.assert_wire(0, b"");
     fixture.assert_wire(1, b"chosen\r");
     fixture.assert_wire(2, b"chosen\r");
@@ -1093,6 +1155,7 @@ fn command_send_selected_targets_ignore_sync_receive_and_stay_pinned_across_roun
         assert_eq!(app.send_command_target_session_ids(), ids[1..]);
     });
     fixture.advance();
+    fixture.wait_for_send_command_progress(4);
     fixture.assert_wire(0, b"");
     fixture.assert_wire(1, b"chosen\r");
     fixture.assert_wire(2, b"chosen\r");
@@ -1263,7 +1326,7 @@ fn mixed_protocol_broadcast_plans_each_target_independently() {
             .replace_quick_command_catalog(vec![command], Vec::new());
         app.apply_quick_command_by_id("command-1", true, cx);
     });
-    fixture.cx.run_until_parked();
+    fixture.wait_for_staged_progress(None);
     fixture.assert_wire(0, b"AT\rATI\r");
     fixture.assert_wire(1, b"AT\r\nATI\r\n");
 }
@@ -1677,5 +1740,44 @@ fn command_send_concurrent_hex_runs_yield_and_cancel_without_starving_the_peer()
         assert_eq!(app.send_command.presentation(cx).completed, 16 * 1024);
         app.send_command.switch_tab(second);
         assert_eq!(app.send_command.presentation(cx).completed, 48 * 1024);
+    });
+}
+
+#[test]
+fn command_send_current_never_moves_to_new_focus_or_a_reconnected_instance() {
+    use crate::send_command::{SendCommandControlFocus, SendCommandTarget};
+    let mut fixture = WireFixture::new(2);
+    let ids = fixture.ids.clone();
+    fixture.cx.update_entity(&fixture.app, |app, cx| {
+        app.set_send_command_target(SendCommandTarget::Current, cx);
+        app.send_command.apply_draft("pinned".into());
+        app.send_command
+            .apply_control_input(SendCommandControlFocus::Count, "3".into());
+        app.send_command
+            .apply_control_input(SendCommandControlFocus::Interval, "1".into());
+        app.send_bottom_command(false, cx);
+    });
+    fixture.wait_for_send_command_progress(1);
+    fixture.assert_wire(0, b"pinned\r");
+    fixture.assert_wire(1, b"");
+    fixture.cx.update_entity(&fixture.app, |app, _| {
+        app.session.select_active_session(&ids[1]);
+        assert_eq!(app.resolve_send_command_targets().ids(), [ids[0].clone()]);
+    });
+    fixture.advance();
+    fixture.wait_for_send_command_progress(2);
+    fixture.assert_wire(0, b"pinned\r");
+    fixture.assert_wire(1, b"");
+    fixture.cx.update_entity(&fixture.app, |app, _| {
+        // Reconnection happens entirely between polls; ID equality alone is insufficient.
+        app.session.metadata_mut(&ids[0]).unwrap().disconnected = true;
+        assert!(app.session.clear_session_disconnected(&ids[0]));
+        assert!(app.resolve_send_command_targets().ids().is_empty());
+    });
+    fixture.advance();
+    fixture.assert_wire(0, b"");
+    fixture.assert_wire(1, b"");
+    fixture.cx.update_entity(&fixture.app, |app, _| {
+        assert!(!app.send_command.is_sending())
     });
 }

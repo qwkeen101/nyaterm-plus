@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use regex::Regex;
 
 use crate::catalog::CATALOGS;
+use crate::locale::detect_locale_from_list;
 use crate::{available_locales, locale_display_name, normalize_locale};
 
 /// Translate against an explicit language instead of the process-wide locale,
@@ -139,6 +140,7 @@ fn normalizes_region_and_script_aliases_onto_canonical_ids() {
         "zh-hans-cn",
         "zh-SG",
         " zh-cn ",
+        "zh_CN.UTF-8",
     ] {
         assert_eq!(normalize_locale(simplified), "zh-CN", "for {simplified:?}");
     }
@@ -160,9 +162,43 @@ fn normalizes_region_and_script_aliases_onto_canonical_ids() {
     }
     assert_eq!(normalize_locale("en"), "en");
     assert_eq!(normalize_locale("en-US"), "en");
-    for unknown in ["", "nonsense", "de", "es-ES"] {
+    assert_eq!(normalize_locale("en_US.UTF-8"), "en");
+    for unknown in ["", "nonsense", "de", "es-ES", "C", "POSIX"] {
         assert_eq!(normalize_locale(unknown), "en", "for {unknown:?}");
     }
+}
+
+#[test]
+fn system_locale_detection_maps_to_shipped_catalogs() {
+    for (raw, expected) in [
+        ("en-US", "en"),
+        ("zh-CN", "zh-CN"),
+        ("zh-Hans-CN", "zh-CN"),
+        ("zh-TW", "zh-TW"),
+        ("ja-JP", "ja"),
+        ("ko-KR", "ko"),
+        ("fr-FR", "fr"),
+        ("pt-PT", "pt-BR"),
+        ("de-DE", "en"),
+        ("zh_CN.UTF-8", "zh-CN"),
+        ("en_US.UTF-8", "en"),
+        ("C", "en"),
+        ("POSIX", "en"),
+    ] {
+        assert_eq!(detect_locale_from_list([raw]), expected, "for {raw:?}");
+    }
+    assert_eq!(detect_locale_from_list(std::iter::empty::<&str>()), "en");
+    assert_eq!(detect_locale_from_list(["de-DE", "zh-CN"]), "zh-CN");
+    assert_eq!(detect_locale_from_list(["en-US", "zh-CN"]), "en");
+    assert_eq!(detect_locale_from_list(["de-DE"]), "en");
+}
+
+#[test]
+fn untranslated_locale_preferences_stop_catalog_fallback() {
+    for locale in ["C", "POSIX", "C.UTF-8"] {
+        assert_eq!(detect_locale_from_list(["de-DE", locale, "zh-CN"]), "en");
+    }
+    assert_eq!(detect_locale_from_list(["zh-CN", "C"]), "zh-CN");
 }
 
 #[test]
@@ -228,10 +264,9 @@ fn shared_backend_matches_every_source_translation_without_fallback() {
 
 /// Entries whose `{{..}}` is literal text rather than an i18n slot.
 ///
-/// Quick-command help documents NyaTerm's own variable syntax, which is
-/// handlebars-shaped and parsed by `parse_quick_command_variables`. These
-/// examples are never interpolated by `t!`.
-const HANDLEBARS_IS_LITERAL: &[&str] = &["quickCommands.syntaxHelp"];
+/// Quick-command and macro help document NyaTerm's own variable syntax.
+/// These examples must render literally, never be interpolated by `t!`.
+const HANDLEBARS_IS_LITERAL: &[&str] = &["quickCommands.syntaxHelp", "macro.variableHint"];
 
 #[test]
 fn every_shipped_locale_names_itself_for_the_language_pickers() {

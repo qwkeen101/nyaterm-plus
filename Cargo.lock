@@ -4002,7 +4002,7 @@ dependencies = [
 [[package]]
 name = "gpui-base"
 version = "0.12.0"
-source = "git+https://github.com/nyakang/gpui-kit?rev=7d72d0cd91df794bb8ef22152d66c44a0fae86ac#7d72d0cd91df794bb8ef22152d66c44a0fae86ac"
+source = "git+https://github.com/nyakang/gpui-kit?rev=919d2467152b7a753873b3f480b50ead1d3f7ea8#919d2467152b7a753873b3f480b50ead1d3f7ea8"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -4044,7 +4044,7 @@ dependencies = [
 [[package]]
 name = "gpui-component"
 version = "0.12.0"
-source = "git+https://github.com/nyakang/gpui-kit?rev=7d72d0cd91df794bb8ef22152d66c44a0fae86ac#7d72d0cd91df794bb8ef22152d66c44a0fae86ac"
+source = "git+https://github.com/nyakang/gpui-kit?rev=919d2467152b7a753873b3f480b50ead1d3f7ea8#919d2467152b7a753873b3f480b50ead1d3f7ea8"
 dependencies = [
  "anyhow",
  "core-text",
@@ -4120,7 +4120,7 @@ dependencies = [
 [[package]]
 name = "gpui-component-macros"
 version = "0.12.0"
-source = "git+https://github.com/nyakang/gpui-kit?rev=7d72d0cd91df794bb8ef22152d66c44a0fae86ac#7d72d0cd91df794bb8ef22152d66c44a0fae86ac"
+source = "git+https://github.com/nyakang/gpui-kit?rev=919d2467152b7a753873b3f480b50ead1d3f7ea8#919d2467152b7a753873b3f480b50ead1d3f7ea8"
 dependencies = [
  "proc-macro-crate 3.5.0",
  "proc-macro2",
@@ -4455,7 +4455,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit"
 version = "0.12.0"
-source = "git+https://github.com/nyakang/gpui-kit?rev=7d72d0cd91df794bb8ef22152d66c44a0fae86ac#7d72d0cd91df794bb8ef22152d66c44a0fae86ac"
+source = "git+https://github.com/nyakang/gpui-kit?rev=919d2467152b7a753873b3f480b50ead1d3f7ea8#919d2467152b7a753873b3f480b50ead1d3f7ea8"
 dependencies = [
  "gpui",
  "gpui-base",
@@ -4471,7 +4471,7 @@ dependencies = [
 [[package]]
 name = "gpui-kit-assets"
 version = "0.12.0"
-source = "git+https://github.com/nyakang/gpui-kit?rev=7d72d0cd91df794bb8ef22152d66c44a0fae86ac#7d72d0cd91df794bb8ef22152d66c44a0fae86ac"
+source = "git+https://github.com/nyakang/gpui-kit?rev=919d2467152b7a753873b3f480b50ead1d3f7ea8#919d2467152b7a753873b3f480b50ead1d3f7ea8"
 dependencies = [
  "anyhow",
  "gpui",
@@ -7352,7 +7352,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-agent-client"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "agent-client-protocol",
  "base64 0.22.1",
@@ -7371,7 +7371,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-ai-client"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "futures",
@@ -7388,7 +7388,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-ai-gpui"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "gpui",
  "nyaterm-core",
@@ -7401,7 +7401,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-android"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "hex",
  "libc",
@@ -7421,7 +7421,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-app"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "embed-resource",
@@ -7447,8 +7447,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "nyaterm-automation-runtime"
+version = "2.1.0"
+dependencies = [
+ "futures",
+ "nyaterm-core",
+ "regex",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "nyaterm-browser"
+version = "2.1.0"
+dependencies = [
+ "nyaterm-native-protocol",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tracing",
+ "uuid",
+ "windows 0.62.2",
+ "zeroize",
+]
+
+[[package]]
 name = "nyaterm-cloud-storage"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "futures",
  "hex",
@@ -7473,7 +7498,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-completion-runtime"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "futures",
  "libc",
@@ -7485,7 +7510,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-connections-gpui"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "gpui",
  "nyaterm-core",
@@ -7497,7 +7522,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-core"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm",
@@ -7547,11 +7572,12 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-desktop"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "arboard",
  "base64 0.22.1",
+ "block2 0.6.2",
  "dirs 6.0.0",
  "futures",
  "gpui",
@@ -7566,6 +7592,8 @@ dependencies = [
  "nyaterm-ai-client",
  "nyaterm-ai-gpui",
  "nyaterm-android",
+ "nyaterm-automation-runtime",
+ "nyaterm-browser",
  "nyaterm-cloud-storage",
  "nyaterm-completion-runtime",
  "nyaterm-connections-gpui",
@@ -7596,6 +7624,9 @@ dependencies = [
  "nyaterm-updater",
  "nyaterm-windows-rdp",
  "nyaterm-x11",
+ "objc2 0.6.4",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "rand 0.10.3",
  "raw-window-handle",
  "redb",
@@ -7624,7 +7655,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-et"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "blake2 0.10.6",
  "crypto_secretbox",
@@ -7638,14 +7669,14 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-executor"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "futures",
 ]
 
 [[package]]
 name = "nyaterm-file-browser-gpui"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "gpui",
  "nyaterm-core",
@@ -7659,7 +7690,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-files"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -7692,7 +7723,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-host-tools-gpui"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -7709,17 +7740,18 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-i18n"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "regex",
  "rust-i18n",
  "serde",
  "serde_json",
+ "sys-locale",
 ]
 
 [[package]]
 name = "nyaterm-mcp"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "bytes",
  "dirs 6.0.0",
@@ -7747,7 +7779,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-mcp-host"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "futures",
@@ -7767,7 +7799,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-mcp-protocol"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "schemars 1.2.2",
  "serde",
@@ -7776,7 +7808,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-mosh"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "aes 0.8.4",
  "base64 0.22.1",
@@ -7795,7 +7827,7 @@ dependencies = [
 [[package]]
 name = "nyaterm-native-protocol"
 version = "1.0.0"
-source = "git+https://github.com/nyakang/nyaterm-plugins?rev=f009e4d2ecfba9ef7d5bf9ed26b8749b77f50f6f#f009e4d2ecfba9ef7d5bf9ed26b8749b77f50f6f"
+source = "git+https://github.com/nyakang/nyaterm-plugins?rev=61248839e4d923f4b4275ef6f935cae67dbd8ee7#61248839e4d923f4b4275ef6f935cae67dbd8ee7"
 dependencies = [
  "serde",
  "serde_json",
@@ -7806,7 +7838,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-notes-gpui"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "gpui",
  "nyaterm-core",
@@ -7830,7 +7862,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-plugin-host"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "futures",
  "hex",
@@ -7853,7 +7885,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-preview"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "bytemuck",
  "hayro",
@@ -7866,7 +7898,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-recording"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "futures",
  "nyaterm-core",
@@ -7880,7 +7912,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-remote-desktop"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "nyaterm-core",
@@ -7895,7 +7927,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-remote-monitor-gpui"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
@@ -7908,7 +7940,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-remote-ops"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "libc",
@@ -7928,7 +7960,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-store"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -7956,7 +7988,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-sync"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "automerge",
  "hex",
@@ -7972,7 +8004,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-terminal"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "alacritty_terminal",
  "base64 0.22.1",
@@ -7988,7 +8020,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-terminal-gpui"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "aho-corasick",
  "futures",
@@ -8007,7 +8039,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-terminal-runtime"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "futures",
  "nyaterm-core",
@@ -8020,7 +8052,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-translation-client"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "nyaterm-core",
  "serde_json",
@@ -8030,7 +8062,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-transport"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "async-http-proxy",
@@ -8041,6 +8073,7 @@ dependencies = [
  "futures",
  "libc",
  "md5",
+ "memchr",
  "nyaterm-android",
  "nyaterm-core",
  "nyaterm-et",
@@ -8057,6 +8090,7 @@ dependencies = [
  "serde_json",
  "serialport",
  "sha2 0.11.0",
+ "socket2",
  "tempfile",
  "thiserror 2.0.21",
  "time",
@@ -8073,13 +8107,16 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-ui"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
+ "anyhow",
  "gpui",
  "gpui-base",
  "gpui-kit",
  "gpui-kit-assets",
+ "lsp-types",
  "nyaterm-core",
+ "percent-encoding",
  "ropey",
  "rust-i18n",
  "serde_json",
@@ -8088,7 +8125,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-updater"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -8102,7 +8139,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-windows-rdp"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "cc",
@@ -8120,7 +8157,7 @@ dependencies = [
 
 [[package]]
 name = "nyaterm-x11"
-version = "2.0.9"
+version = "2.1.0"
 dependencies = [
  "futures",
  "libc",

@@ -4,6 +4,7 @@ use crate::features::ai::{
     AiFeatureFocus, AiFeatureInit, AiFeatureState, AiPanel, ai_active_profile_drafts,
 };
 use crate::features::assets::StartWorkspaceFeatureState;
+use crate::features::browser::BrowserFeature;
 use crate::features::commands::{
     CommandFeatureInit, CommandFeatureState, QuickCommandFeatureFocus,
     quick_command_sort_mode_from_setting, quick_command_view_mode_from_setting,
@@ -94,6 +95,7 @@ impl NyaTermApp {
             database_path,
             custom_icons,
             connections,
+            skipped_connections,
             connection_groups,
             ssh_keys: connection_ssh_keys,
             otp_entries: connection_otp_entries,
@@ -122,6 +124,8 @@ impl NyaTermApp {
         let mut settings = settings;
         // Localized child views cache placeholders while they are constructed, so
         // the persisted locale must be active before any of those entities exist.
+        // Initial bootstrap stores the detected system locale first, so the
+        // summary read here already reflects a fresh install's choice.
         crate::i18n::apply_locale(&settings.language);
         crate::i18n::configure_input_labels(cx);
         let notes_in_layout = settings
@@ -143,7 +147,11 @@ impl NyaTermApp {
         }
         let store_status = (
             database_path.display().to_string(),
-            t!("settings.redbStoreOnline").to_string(),
+            if skipped_connections > 0 {
+                t!("connection.skippedUnsupported", count = skipped_connections).to_string()
+            } else {
+                t!("settings.redbStoreOnline").to_string()
+            },
             true,
         );
         let otp_provider = Arc::new(NativeOtpProvider::new(store_blocking.clone()));
@@ -457,6 +465,7 @@ impl NyaTermApp {
             host_tool_panels,
             networktools,
             remote_desktop: RemoteDesktopFeatureState::new(cx.focus_handle()),
+            browser: BrowserFeature::default(),
             android: crate::features::android::AndroidFeatureState::new(android_devices),
             ftp: crate::features::ftp::FtpFeatureState::default(),
             translation: TranslationFeatureState::new(translation_settings),
@@ -540,6 +549,13 @@ impl NyaTermApp {
             #[cfg(test)]
             _test_config_dir: None,
         };
+        app.restore_workspace_layout_profiles(workspace_ui.layout_profiles.clone());
+        if skipped_connections > 0 {
+            app.shell.set_status(
+                t!("connection.skippedUnsupported", count = skipped_connections).to_string(),
+            );
+        }
+
         app.update_custom_icons(custom_icons, cx);
         app.ensure_networktools_pump(cx);
         // The cached settings panel starts on General, even before navigation
@@ -646,4 +662,11 @@ fn apply_workspace_ui_to_settings(
     settings.ui_left_open_panels = ui.left_open_panels.clone();
     settings.ui_right_open_panels = ui.right_open_panels.clone();
     settings.ui_panel_stack_sizes = ui.panel_stack_sizes.clone().into_iter().collect();
+    if let Some(profiles) = &ui.layout_profiles
+        && profiles.is_supported()
+    {
+        profiles
+            .profile(&profiles.effective_mode())
+            .apply_to_settings(settings);
+    }
 }

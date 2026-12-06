@@ -22,6 +22,7 @@ fn proxy_config(port: u16, pid_path: &std::path::Path) -> SshProxyConfig {
         )),
         username: None,
         password: None,
+        node_options: None,
     }
 }
 

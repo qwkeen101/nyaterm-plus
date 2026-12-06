@@ -1327,7 +1327,8 @@ pub(super) fn compute_rdp_field_basis(
     let (basis, applicability) = domain_basis::rdp_field_basis_indexed(
         by_id,
         targets,
-        field.rdp_group().expect("RDP field"),
+        crate::features::assets::batch_edit::field_policy::batch_field_rdp_group(field)
+            .expect("RDP field"),
         edit,
         |connection| field_display_value(connection, field).expect("RDP field value"),
     );
@@ -1449,6 +1450,7 @@ pub(in crate::features) fn batch_kind_value(kind: ConnectionBatchKind) -> &'stat
         ConnectionBatchKind::LocalTerminal => "local",
         ConnectionBatchKind::Serial => "serial",
         ConnectionBatchKind::Ftp => "ftp",
+        ConnectionBatchKind::Browser => "browser",
     }
 }
 

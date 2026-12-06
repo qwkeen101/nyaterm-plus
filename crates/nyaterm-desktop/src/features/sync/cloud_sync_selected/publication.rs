@@ -112,11 +112,15 @@ pub(super) fn publish(
                     .map_err(|_| invalid())?;
                 let device = options.device_id.clone();
                 let version = options.app_version.clone();
-                let compatibility = store
+                let mut compatibility = store
                     .request_fn(StoreDomain::CloudSync, move |store| {
                         store.build_selected_compatibility_snapshot(&values, &device, &version)
                     })
                     .map_err(store_error)?;
+                if snapshot.schema == 6 {
+                    compatibility.meta.schema_version = 6;
+                    compatibility.recalculate_hash()?;
+                }
                 let current = store
                     .request_fn(StoreDomain::CloudSync, |store| {
                         store.load_cloud_sync_state()
@@ -238,7 +242,7 @@ fn acknowledge(record: &mut SelectedReplica, ticket: &SelectedPublication) {
     }
 }
 
-fn ensure_settings(
+pub(super) fn ensure_settings(
     store: &StoreBlockingClient,
     settings: &CloudSyncSettings,
     control: &CloudSyncOperationControl,

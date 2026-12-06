@@ -2,7 +2,10 @@ use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use super::{FINISH_WAIT, Shared, ZmodemRuntime, strip_finish_trailer, strip_finish_trailer_with};
+use super::{
+    DOWNLOAD_FINISH_WAIT, FINISH_WAIT, Shared, ZmodemRuntime, strip_finish_trailer,
+    strip_finish_trailer_with,
+};
 use crate::zmodem::{
     ZmodemAction, ZmodemDirection, ZmodemEvent, ZmodemTransfer, ZmodemTransferOptions,
 };
@@ -274,23 +277,41 @@ fn nonmatching_finish_candidates_are_replayed_without_losing_terminal_text() {
 }
 
 #[test]
-fn download_requires_complete_oo_before_consuming_any_trailer_bytes() {
+fn download_consumes_header_newline_when_peer_omits_oo() {
     for ending in finish_line_endings() {
         for suffix in [b"prompt".as_slice(), b"Oprompt"] {
-            let manager = SessionManager::new();
-            let consumer = manager.register_event_consumer();
             let bytes = [ending.as_slice(), suffix].concat();
-            let mut pending = VecDeque::from([output(&bytes)]);
-            let consumed = strip_finish_trailer(
-                &manager,
-                "test",
-                consumer,
-                &Shared::default(),
-                ZmodemDirection::Download,
-                &mut pending,
-            );
-            assert!(consumed.is_empty());
-            assert_eq!(output_bytes(pending), bytes);
+            for split in 0..=bytes.len() {
+                let mut pending = VecDeque::from([
+                    output(&bytes[..split]),
+                    SessionEvent::CwdChanged {
+                        session_id: "test".into(),
+                        cwd: "/test".into(),
+                    },
+                    output(&bytes[split..]),
+                ]);
+                let consumed = strip_finish_trailer_with(
+                    "test",
+                    ZmodemDirection::Download,
+                    &mut pending,
+                    || true,
+                    || None,
+                );
+                assert_eq!(consumed, ending);
+                assert!(
+                    pending
+                        .iter()
+                        .any(|event| matches!(event, SessionEvent::CwdChanged { .. }))
+                );
+                assert_eq!(
+                    output_bytes(
+                        pending
+                            .into_iter()
+                            .filter(|event| matches!(event, SessionEvent::Output { .. }))
+                    ),
+                    suffix
+                );
+            }
         }
     }
 }
@@ -299,7 +320,7 @@ fn download_requires_complete_oo_before_consuming_any_trailer_bytes() {
 fn partial_finish_trailers_time_out_and_late_output_is_preserved() {
     for (direction, partial) in [
         (ZmodemDirection::Upload, b"\r".as_slice()),
-        (ZmodemDirection::Download, b"\r\x8aO".as_slice()),
+        (ZmodemDirection::Download, b"O".as_slice()),
     ] {
         let manager = SessionManager::new();
         let consumer = manager.register_event_consumer();
@@ -315,7 +336,13 @@ fn partial_finish_trailers_time_out_and_late_output_is_preserved() {
             &mut pending,
         );
         assert!(consumed.is_empty());
-        assert!(started.elapsed() >= FINISH_WAIT);
+        assert!(
+            started.elapsed()
+                >= match direction {
+                    ZmodemDirection::Download => DOWNLOAD_FINISH_WAIT,
+                    ZmodemDirection::Upload => FINISH_WAIT,
+                }
+        );
         manager.event_queue.push(output(b"Olate prompt"));
         pending.extend(manager.event_queue.drain(100).events);
         assert_eq!(output_bytes(pending), [partial, b"Olate prompt"].concat());
@@ -407,22 +434,67 @@ fn finish_trailers_arriving_at_the_deadline_preserve_unmatched_output() {
             },
         );
         assert_eq!(elapsed.get(), FINISH_WAIT);
-        assert_eq!(
-            consumed,
-            if direction == ZmodemDirection::Upload {
-                b"\r\x8a".as_slice()
-            } else {
-                b"".as_slice()
-            }
+        assert_eq!(consumed, b"\r\x8a");
+        assert_eq!(output_bytes(pending), b"\x91OOprompt");
+    }
+}
+
+#[test]
+fn shell_metadata_does_not_interrupt_finish_matching() {
+    for direction in [ZmodemDirection::Download, ZmodemDirection::Upload] {
+        let trailer = if direction == ZmodemDirection::Download {
+            b"\r\x8a\x11OO".as_slice()
+        } else {
+            b"\r\x8a\x11".as_slice()
+        };
+        for split in 0..=trailer.len() {
+            let cwd = SessionEvent::CwdChanged {
+                session_id: "test".into(),
+                cwd: "/test".into(),
+            };
+            let command = SessionEvent::CommandAccepted {
+                session_id: "test".into(),
+                command: "sz payload.bin".into(),
+            };
+            let mut pending = VecDeque::from([
+                output(&trailer[..split]),
+                cwd.clone(),
+                command.clone(),
+                output(&[&trailer[split..], b"shell> "].concat()),
+            ]);
+            assert_eq!(
+                strip_finish_trailer_with("test", direction, &mut pending, || true, || None),
+                trailer
+            );
+            assert_eq!(pending.into_iter().filter(|event| !matches!(event, SessionEvent::Output { data, .. } if data.is_empty())).collect::<VecDeque<_>>(),
+                VecDeque::from([cwd, command, output(b"shell> ")]), "split {split}");
+        }
+    }
+}
+
+#[test]
+fn unmatched_finish_bytes_keep_their_original_order_around_shell_metadata() {
+    for ending in [b"Oprompt".as_slice(), b"\rX"] {
+        let expected = VecDeque::from([
+            output(&ending[..1]),
+            SessionEvent::CwdChanged {
+                session_id: "test".into(),
+                cwd: "/test".into(),
+            },
+            output(&ending[1..]),
+        ]);
+        let mut pending = expected.clone();
+        assert!(
+            strip_finish_trailer_with(
+                "test",
+                ZmodemDirection::Download,
+                &mut pending,
+                || true,
+                || None
+            )
+            .is_empty()
         );
-        assert_eq!(
-            output_bytes(pending),
-            if direction == ZmodemDirection::Upload {
-                b"\x91OOprompt".as_slice()
-            } else {
-                b"\r\x8a\x91OOprompt".as_slice()
-            }
-        );
+        assert_eq!(pending, expected);
     }
 }
 
@@ -473,7 +545,7 @@ fn closing_or_cancelling_interrupts_a_partial_finish_wait() {
     for close in [false, true] {
         let manager = SessionManager::new();
         let shared = Shared::default();
-        let mut pending = VecDeque::from([output(b"\r\x8aO")]);
+        let mut pending = VecDeque::from([output(b"O")]);
         let drains = Cell::new(0);
         assert!(
             strip_finish_trailer_with(
@@ -495,7 +567,7 @@ fn closing_or_cancelling_interrupts_a_partial_finish_wait() {
             .is_empty()
         );
         assert_eq!(drains.get(), 1);
-        assert_eq!(output_bytes(pending), b"\r\x8aO");
+        assert_eq!(output_bytes(pending), b"O");
     }
 }
 
@@ -507,7 +579,7 @@ fn disconnect_during_finish_wait_preserves_output_and_exit_order() {
     let manager = SessionManager::new();
     let consumer = manager.register_event_consumer();
     manager.assign_session_event_consumer("test", consumer);
-    let mut pending = VecDeque::from([output(b"\r\x8aO")]);
+    let mut pending = VecDeque::from([output(b"O")]);
     let exited = SessionEvent::Exited {
         session_id: "test".into(),
         reason: "EOF".into(),
@@ -542,7 +614,7 @@ fn disconnect_during_finish_wait_preserves_output_and_exit_order() {
     );
     assert_eq!(drains.get(), 1);
     pending.extend(manager.event_queue.drain(100).events);
-    assert_eq!(pending, VecDeque::from([output(b"\r\x8aO"), exited]));
+    assert_eq!(pending, VecDeque::from([output(b"O"), exited]));
 }
 
 #[test]
@@ -609,7 +681,8 @@ fn background_transfer_finishes_with_ui_paused_then_restores_prompt_and_other_se
             }
             expected_recording.extend_from_slice(&wire);
             if peer.is_done() {
-                wire.extend_from_slice(b"prompt");
+                // Cancellation-looking bytes after ZFIN belong to the shell.
+                wire.extend_from_slice(b"prompt\x18\x18\x18\x18\x18");
             }
             if !wire.is_empty() {
                 manager.event_queue.push(output(&wire));
@@ -640,7 +713,7 @@ fn background_transfer_finishes_with_ui_paused_then_restores_prompt_and_other_se
                 _ => Vec::new(),
             })
             .collect();
-        assert_eq!(tail, b"prompt");
+        assert_eq!(tail, b"prompt\x18\x18\x18\x18\x18");
         assert_eq!(*recorded.lock().unwrap(), expected_recording);
         assert_eq!(runtime.stats().input_bytes, expected_recording.len() as u64);
         assert!(
@@ -752,3 +825,119 @@ async fn tmux_modem_capability_and_transfer_writers_reject_before_sending() {
         matches!(receiver.try_recv().unwrap(), SshCommand::Write(write) if write.bytes == b"binary")
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn real_lrzsz_finish_returns_only_the_shell_prompt() {
+    use std::io::{Read, Write};
+    use std::os::fd::OwnedFd;
+    use std::os::unix::net::UnixStream;
+    use std::process::{Child, Command, Stdio};
+
+    struct Peer(Child);
+    impl Drop for Peer {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    for direction in [ZmodemDirection::Download, ZmodemDirection::Upload] {
+        let root = tempfile::tempdir().unwrap();
+        let source = root.path().join("payload.bin");
+        let destination = root.path().join("destination");
+        std::fs::create_dir(&destination).unwrap();
+        let payload: Vec<u8> = (0..4097).map(|i| (i % 256) as u8).collect();
+        std::fs::write(&source, &payload).unwrap();
+        let (mut wire, peer_wire) = UnixStream::pair().unwrap();
+        wire.set_read_timeout(Some(Duration::from_millis(10)))
+            .unwrap();
+        wire.set_write_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let program = if direction == ZmodemDirection::Download {
+            "sz"
+        } else {
+            "rz"
+        };
+        let mut command = Command::new(program);
+        command
+            .args(["-q", "-b", "-e"])
+            .stdin(Stdio::from(OwnedFd::from(peer_wire.try_clone().unwrap())))
+            .stdout(Stdio::from(OwnedFd::from(peer_wire)))
+            .stderr(Stdio::null());
+        if direction == ZmodemDirection::Download {
+            command.arg(&source);
+        } else {
+            command.arg("-y").current_dir(&destination);
+        }
+        let mut peer = match command.spawn() {
+            Ok(child) => Peer(child),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                eprintln!("skipping real ZMODEM peer test: {program} is not installed");
+                return;
+            }
+            Err(error) => panic!("cannot start {program}: {error}"),
+        };
+        drop(command);
+        let (manager, mut receiver) = mock_session();
+        let runtime = ZmodemRuntime::spawn(
+            manager.clone(),
+            "test".into(),
+            ZmodemTransfer::with_options(
+                direction,
+                &[],
+                ZmodemTransferOptions::reliable_transport(),
+            ),
+        )
+        .unwrap();
+        manager.assign_session_event_consumer("test", runtime.consumer_id());
+        runtime.activate(VecDeque::new());
+        match direction {
+            ZmodemDirection::Download => runtime.accept_download(destination.clone()),
+            ZmodemDirection::Upload => runtime.accept_upload(vec![source]),
+        }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut buffer = [0; 8192];
+        loop {
+            assert!(Instant::now() < deadline, "{program} stalled");
+            while let Ok(SshCommand::Write(write)) = receiver.try_recv() {
+                wire.write_all(&write.bytes).unwrap();
+            }
+            match wire.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(len) => {
+                    // Separate every byte at the queue boundary, including the
+                    // high-bit newline in the final ZHEX header.
+                    for byte in &buffer[..len] {
+                        manager.event_queue.push(output(&[*byte]));
+                    }
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::Interrupted
+                    ) => {}
+                Err(error) => panic!("{program} read failed: {error}"),
+            }
+        }
+        assert!(peer.0.wait().unwrap().success());
+        manager.event_queue.push(output(b"shell> "));
+        let done = wait_done(&runtime);
+        assert!(done.actions.iter().any(|action| matches!(
+            action,
+            ZmodemAction::EmitEvent(ZmodemEvent::Complete { .. })
+        )));
+        let mut pending = done.pending_events;
+        pending.extend(manager.event_queue.drain(100).events);
+        assert_eq!(output_bytes(pending), b"shell> ", "{direction:?}");
+        assert_eq!(
+            std::fs::read(destination.join("payload.bin")).unwrap(),
+            payload
+        );
+    }
+}
+
+#[cfg(unix)]
+mod pty;

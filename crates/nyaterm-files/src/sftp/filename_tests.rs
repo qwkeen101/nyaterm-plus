@@ -9,12 +9,35 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+pub(super) struct StatRequest {
+    pub(super) path: Vec<u8>,
+    gate: Arc<tokio::sync::Semaphore>,
+    completed: std::sync::mpsc::Receiver<()>,
+}
+
+impl StatRequest {
+    pub(super) fn reply(self) -> anyhow::Result<()> {
+        self.gate.close();
+        self.completed
+            .recv_timeout(std::time::Duration::from_secs(5))?;
+        Ok(())
+    }
+}
+
+impl Drop for StatRequest {
+    fn drop(&mut self) {
+        // A failed assertion or a dropped receiver must also release replies.
+        self.gate.close();
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Files {
     pub(super) contents: HashMap<Vec<u8>, Vec<u8>>,
     pub(super) attributes: HashMap<Vec<u8>, FileAttributes>,
     pub(super) links: HashMap<Vec<u8>, Vec<u8>>,
     pub(super) stat_error: Option<u32>,
+    pub(super) rename_error_once: Option<u32>,
     pub(super) chmod_error: Option<u32>,
     pub(super) ignore_chmod: bool,
     pub(super) fail_chmod_once: bool,
@@ -32,6 +55,10 @@ pub(super) struct Files {
     pub(super) read_paths: HashSet<Vec<u8>>,
     pub(super) active_reads: usize,
     pub(super) max_active_reads: usize,
+    pub(super) active_stats: usize,
+    pub(super) max_active_stats: usize,
+    pub(super) stat_started: Option<std::sync::mpsc::Sender<StatRequest>>,
+    pub(super) reject_parallel_stats: bool,
     pub(super) read_delay: std::time::Duration,
     pub(super) read_limit: Option<usize>,
     pub(super) read_gate: Option<Arc<tokio::sync::Semaphore>>,
@@ -48,6 +75,7 @@ pub(super) struct Files {
     pub(super) fail_read_at: Option<u64>,
     pub(super) fail_read_once_at: Option<u64>,
     pub(super) fail_read_paths: HashSet<Vec<u8>>,
+    pub(super) fail_stat_paths: HashSet<Vec<u8>>,
     pub(super) transient_read_failure: bool,
     pub(super) fail_write_once_at: Option<u64>,
     pub(super) fail_write_paths: HashSet<Vec<u8>>,
@@ -60,6 +88,33 @@ pub(super) struct Files {
     pub(super) fstat_permissions: Option<u32>,
     pub(super) created_permissions: Option<u32>,
     pub(super) open_permissions: Vec<Option<u32>>,
+}
+
+fn resolve_link_path(files: &Files, mut path: Vec<u8>) -> Option<Vec<u8>> {
+    let mut visited = HashSet::new();
+    while let Some(target) = files.links.get(&path) {
+        if !visited.insert(path.clone()) || visited.len() > 40 {
+            return None;
+        }
+        let joined = if target.starts_with(b"/") {
+            target.clone()
+        } else {
+            let parent = path.iter().rposition(|byte| *byte == b'/').unwrap_or(0);
+            [path[..parent].to_vec(), b"/".to_vec(), target.clone()].concat()
+        };
+        let mut parts = Vec::new();
+        for part in joined.split(|byte| *byte == b'/') {
+            match part {
+                b"" | b"." => {}
+                b".." => {
+                    parts.pop();
+                }
+                _ => parts.push(part),
+            }
+        }
+        path = [b"/".to_vec(), parts.join(&b'/')].concat();
+    }
+    Some(path)
 }
 
 fn number(input: &mut &[u8]) -> u32 {
@@ -155,7 +210,10 @@ fn reply(
         3 | 11 => {
             let path = string(&mut input);
             let path = if kind == 3 {
-                files.links.get(&path).cloned().unwrap_or(path)
+                let Some(path) = resolve_link_path(files, path) else {
+                    return status(id, 4);
+                };
+                path
             } else {
                 path
             };
@@ -358,25 +416,29 @@ fn reply(
             return status(id, 0);
         }
         7 | 8 | 17 => {
+            if kind == 17 && files.reject_parallel_stats && files.active_stats > 0 {
+                return status(id, 4);
+            }
             let path = string(&mut input);
+            let requested_path = path.clone();
             let path = if kind == 8 {
                 handles[&path].clone()
             } else {
                 path
             };
             let path = if kind == 17 {
-                let mut path = path;
-                let mut visited = HashSet::new();
-                while let Some(target) = files.links.get(&path) {
-                    if !visited.insert(path.clone()) {
-                        return status(id, 4);
-                    }
-                    path = target.clone();
-                }
+                let Some(path) = resolve_link_path(files, path) else {
+                    return status(id, 4);
+                };
                 path
             } else {
                 path
             };
+            // A per-path STAT failure: the client must treat one failed
+            // target as "not a directory" without affecting the others.
+            if files.fail_stat_paths.contains(&requested_path) {
+                return status(id, 4);
+            }
             if let Some(error) = files.stat_error {
                 return status(id, error);
             }
@@ -432,6 +494,11 @@ fn reply(
                             .filter(|name| !name.contains(&b'/'))
                             .map(|name| (name.to_vec(), content.len(), false))
                     })
+                    .chain(files.links.iter().filter_map(|(path, target)| {
+                        path.strip_prefix(prefix.as_slice())
+                            .filter(|name| !name.is_empty() && !name.contains(&b'/'))
+                            .map(|name| (name.to_vec(), target.len(), false))
+                    }))
                     .chain(files.directories.iter().filter_map(|path| {
                         path.strip_prefix(prefix.as_slice())
                             .filter(|name| !name.is_empty() && !name.contains(&b'/'))
@@ -441,7 +508,7 @@ fn reply(
             };
             entries.sort_by(|left, right| left.0.cmp(&right.0));
             if kind == 12 {
-                let cursor = enumerated.entry(directory_path).or_default();
+                let cursor = enumerated.entry(directory_path.clone()).or_default();
                 if *cursor >= entries.len() {
                     return status(id, 1);
                 }
@@ -455,7 +522,21 @@ fn reply(
             for (name, size, directory) in entries {
                 push_string(&mut packet, &name);
                 push_string(&mut packet, b"");
-                attributes(&mut packet, size, directory, files.modified);
+                let raw = [
+                    directory_path.clone(),
+                    if directory_path.ends_with(b"/") {
+                        Vec::new()
+                    } else {
+                        b"/".to_vec()
+                    },
+                    name.clone(),
+                ]
+                .concat();
+                let mut attrs = default_attributes(size, directory, files.modified);
+                if files.links.contains_key(&raw) {
+                    attrs.permissions = Some(0o120777);
+                }
+                push_attributes(&mut packet, &attrs);
             }
         }
         13 => {
@@ -476,6 +557,9 @@ fn reply(
         18 => {
             let source = string(&mut input);
             let target = string(&mut input);
+            if let Some(error) = files.rename_error_once.take() {
+                return status(id, error);
+            }
             let content = files.contents.remove(&source).unwrap();
             files.contents.insert(target, content);
             return status(id, 0);
@@ -564,11 +648,17 @@ pub(super) fn service_with_config(
                     }
                     let is_read = packet[0] == 5;
                     let is_write = packet[0] == 6;
+                    let is_stat = packet[0] == 17;
                     let request_kind = packet[0];
                     if is_write {
                         let mut files = peer_files.lock().unwrap();
                         files.active_writes += 1;
                         files.max_active_writes = files.max_active_writes.max(files.active_writes);
+                    }
+                    if is_stat {
+                        let mut files = peer_files.lock().unwrap();
+                        files.active_stats += 1;
+                        files.max_active_stats = files.max_active_stats.max(files.active_stats);
                     }
                     let delay = if is_read {
                         let mut files = peer_files.lock().unwrap();
@@ -586,6 +676,7 @@ pub(super) fn service_with_config(
                     };
                     let writer = writer.clone();
                     let files = peer_files.clone();
+                    let mut stat_completed = None;
                     let gate = if is_read {
                         let files = files.lock().unwrap();
                         if let Some(started) = &files.read_started {
@@ -598,6 +689,20 @@ pub(super) fn service_with_config(
                             let _ = started.send(());
                         }
                         files.write_gate.clone()
+                    } else if is_stat {
+                        let files = files.lock().unwrap();
+                        files.stat_started.as_ref().map(|started| {
+                            let gate = Arc::new(tokio::sync::Semaphore::new(0));
+                            let (completed, received) = std::sync::mpsc::channel();
+                            let path = string(&mut &packet[5..]);
+                            let _ = started.send(StatRequest {
+                                path,
+                                gate: gate.clone(),
+                                completed: received,
+                            });
+                            stat_completed = Some(completed);
+                            gate
+                        })
                     } else {
                         None
                     };
@@ -626,12 +731,21 @@ pub(super) fn service_with_config(
                         if is_write {
                             files.lock().unwrap().active_writes -= 1;
                         }
+                        if is_stat {
+                            files.lock().unwrap().active_stats -= 1;
+                        }
                         let mut writer = writer.lock().await;
-                        async {
+                        let result = async {
                             writer.write_u32(response.len() as u32).await?;
                             writer.write_all(&response).await
                         }
-                        .await
+                        .await;
+                        if result.is_ok()
+                            && let Some(completed) = stat_completed
+                        {
+                            let _ = completed.send(());
+                        }
+                        result
                     };
                     if delay.is_zero() && !gated {
                         if send.await.is_err() {

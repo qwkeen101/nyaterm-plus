@@ -51,6 +51,7 @@ impl NyaTermApp {
         }
         self.networktools_suspend_for_lock(cx);
         self.stop_mcp_background_operations(cx);
+        self.dismiss_mcp_approval_notifications(cx);
         self.cancel_file_sudo_prompt(cx);
         self.hide_secret_inputs(cx);
         self.security.remember_screen_lock_focus(window.focused(cx));
@@ -58,6 +59,9 @@ impl NyaTermApp {
             self.security.activate_idle_screen_lock();
         } else {
             self.security.activate_screen_lock(String::new());
+        }
+        if self.commands.automation.window.is_open_or_pending() {
+            self.close_automation_window(cx);
         }
         self.reconcile_command_suggestion_availability(cx);
         self.forget_text_inputs("security.unlock.password");

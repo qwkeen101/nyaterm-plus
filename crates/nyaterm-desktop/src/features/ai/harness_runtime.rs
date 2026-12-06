@@ -187,15 +187,10 @@ impl NyaTermApp {
             &call.thought,
         );
         self.ai.link_native_step();
-        self.ai.set_native_message(if call.thought.is_empty() {
-            call.tool.name().into()
-        } else {
-            call.thought.clone()
-        });
+        // Tool identity belongs to the card; the message carries only model narration.
+        self.ai.set_native_message(call.thought.clone());
         match call.tool {
             AgentTool::UpdatePlan => {
-                self.ai
-                    .set_native_message(format!("{}\n{}", t!("ai.harness.plan"), call.thought));
                 let result = serde_json::from_value::<AgentPlan>(call.arguments.clone())
                     .map_err(|_| "Invalid plan".to_string())
                     .and_then(|plan| self.ai.update_native_plan(plan));
@@ -323,7 +318,7 @@ impl NyaTermApp {
                                 } else {
                                     AiAgentStepKind::ToolProgress
                                 },
-                                "Tool result",
+                                tool_kind.name(),
                                 nyaterm_core::truncate_preview(&value.to_string(), 500),
                             );
                             this.ai.record_native_tool_output(&value);
@@ -381,7 +376,8 @@ impl NyaTermApp {
             Ok(value) => (value, false),
             Err(error) => (json!({"code":"invalid_argument","message":error}), true),
         };
-        if let Some(call) = self.ai.native_pending_call() {
+        let pending_call = self.ai.native_pending_call();
+        if let Some(call) = &pending_call {
             self.record_native_control_audit(call.tool.name(), !is_error, cx);
         }
         if self.ai.complete_native_call(
@@ -400,7 +396,10 @@ impl NyaTermApp {
                     crate::features::runtime_jobs::AiAgentStepStatus::Completed
                 },
                 AiAgentStepKind::ToolProgress,
-                "Tool result",
+                pending_call
+                    .as_ref()
+                    .map(|call| call.tool.name())
+                    .unwrap_or("Tool result"),
                 if is_error {
                     "Control tool rejected"
                 } else {
@@ -429,13 +428,13 @@ impl NyaTermApp {
         &mut self,
         run_id: &str,
         call_id: &str,
+        answers: &[(String, String)],
         cx: &mut Context<Self>,
     ) {
-        let Some(answers) = self.ai.native_answers(run_id, call_id) else {
+        let Some(answers) = self.ai.native_answers(run_id, call_id, answers) else {
             return;
         };
         self.record_native_control_audit("request_user_input", true, cx);
-        self.forget_text_inputs(&format!("ai.agent-answer.{run_id}."));
         if self.ai.complete_native_call(
             run_id,
             AgentToolResult {
@@ -454,61 +453,6 @@ impl NyaTermApp {
             self.start_native_agent_continuation(cx);
             self.defer_ai_panel_snapshot_flush(cx);
         }
-    }
-
-    pub(in crate::features) fn submit_native_answer_input(
-        &mut self,
-        id: &str,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(view) = self.ai.native_run_view() else {
-            return;
-        };
-        let Some(call_id) = view.call_id else {
-            return;
-        };
-        if view.questions.iter().enumerate().any(|(index, _)| {
-            id == super::panel::harness::answer_input_id(&view.run_id, &call_id, index)
-        }) {
-            self.submit_native_agent_answers(&view.run_id, &call_id, cx);
-        }
-    }
-
-    pub(in crate::features) fn apply_native_answer_input(
-        &mut self,
-        id: &str,
-        text: String,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(view) = self.ai.native_run_view() else {
-            return;
-        };
-        let Some(call_id) = view.call_id else {
-            return;
-        };
-        for (index, question) in view.questions.iter().enumerate() {
-            if id == super::panel::harness::answer_input_id(&view.run_id, &call_id, index) {
-                self.apply_native_agent_answer(&view.run_id, &call_id, &question.id, text, cx);
-                return;
-            }
-        }
-    }
-
-    pub(in crate::features) fn apply_native_agent_answer(
-        &mut self,
-        run_id: &str,
-        call_id: &str,
-        question_id: &str,
-        text: String,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let accepted = self
-            .ai
-            .set_native_answer(run_id, call_id, question_id, text);
-        if accepted {
-            self.defer_ai_panel_snapshot_flush(cx);
-        }
-        accepted
     }
 
     pub(in crate::features) fn dispatch_native_terminal_execute(

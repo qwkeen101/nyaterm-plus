@@ -18,11 +18,11 @@ fn delta(session: &str, text: &str) {
 }
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    assert_eq!(
-        args.first().map(String::as_str),
-        Some("fixture argument with spaces")
-    );
-    let scenario = args[1].as_str();
+    let scenario = match args.as_slice() {
+        [subcommand] if subcommand == "acp" => "modern-model",
+        [argument, scenario] if argument == "fixture argument with spaces" => scenario.as_str(),
+        _ => panic!("unexpected fixture arguments"),
+    };
     let mut prompt = Value::Null;
     let mut replies = 0;
     let mut token = String::new();
@@ -68,6 +68,9 @@ fn main() {
                 response
             }
             Some("session/set_config_option" | "session/set_model") => {
+                if scenario == "model-timeout" {
+                    continue;
+                }
                 if scenario == "legacy-model" {
                     assert_eq!(request["method"], "session/set_model");
                     assert_eq!(params["modelId"], "fixture");
@@ -78,6 +81,15 @@ fn main() {
             }
             Some("session/prompt") => {
                 prompt = id.clone();
+                if scenario == "quiet-turn" {
+                    std::thread::sleep(std::time::Duration::from_millis(2500));
+                }
+                if scenario == "streaming-turn" {
+                    for _ in 0..10 {
+                        delta("fixture-session", "working;");
+                        std::thread::sleep(std::time::Duration::from_millis(250));
+                    }
+                }
                 if scenario == "images" {
                     assert_eq!(params["prompt"][1]["type"], "text");
                     assert!(

@@ -21,6 +21,8 @@ const OLLAMA_DEFAULT_BASE_URL: &str = "http://localhost:11434/";
 const OLLAMA_LEGACY_DEFAULT_BASE_URL: &str = "http://localhost:11434/v1/";
 
 pub fn mask_ai_settings(mut settings: AiSettings) -> AiSettings {
+    settings.external_mcp.http_fixed_token =
+        mask_secret(settings.external_mcp.http_fixed_token.take());
     for profile in settings.external_agents.iter_mut().flatten() {
         for variable in &mut profile.environment {
             if !variable.value.is_empty() {
@@ -49,6 +51,10 @@ fn mask_custom_header_values(headers: &mut [AiHttpHeader]) {
 }
 
 pub fn merge_masked_ai_settings(current: &AiSettings, mut next: AiSettings) -> AiSettings {
+    // Unlike API-key forms, None is the explicit switch back to rotating tokens.
+    if next.external_mcp.http_fixed_token.as_deref() == Some(MASKED_SECRET_VALUE) {
+        next.external_mcp.http_fixed_token = current.external_mcp.http_fixed_token.clone();
+    }
     for profile in next.external_agents.iter_mut().flatten() {
         let previous = current
             .external_agents
@@ -255,6 +261,7 @@ pub fn ai_settings_has_secret(settings: &AiSettings) -> bool {
             .iter()
             .any(|variable| !variable.value.is_empty())
     }) || optional_secret_present(&settings.proxy.password)
+        || optional_secret_present(&settings.external_mcp.http_fixed_token)
         || settings
             .provider_profiles
             .iter()
@@ -299,6 +306,7 @@ impl Default for AiSettings {
             terminal_ai_actions: default_terminal_ai_actions(),
             file_ai_actions: default_file_ai_actions(),
             max_ai_file_size_bytes: default_max_ai_file_size_bytes(),
+            agent_custom_instructions: String::new(),
             max_agent_steps: Some(10),
             agent_step_timeout_ms: Some(30_000),
             terminal_output_lines: default_terminal_output_lines(),
@@ -621,6 +629,29 @@ mod tests {
         AgentCommandExecutionMode, AiHttpHeader, AiSettings, MASKED_SECRET_VALUE, RiskLevel,
         mask_ai_settings, merge_masked_ai_settings, normalize_ai_settings,
     };
+
+    #[test]
+    fn agent_custom_instructions_default_for_legacy_settings() {
+        let settings: AiSettings = serde_json::from_str("{}").unwrap();
+        assert!(settings.agent_custom_instructions.is_empty());
+        assert!(AiSettings::default().agent_custom_instructions.is_empty());
+    }
+
+    #[test]
+    fn agent_custom_instructions_survive_settings_round_trip_and_merge() {
+        let instructions = "Prefer read-only diagnostics.\n先备份配置。";
+        let settings = AiSettings {
+            agent_custom_instructions: instructions.to_string(),
+            ..AiSettings::default()
+        };
+        let encoded = serde_json::to_string(&settings).unwrap();
+        let decoded: AiSettings = serde_json::from_str(&encoded).unwrap();
+        let merged = merge_masked_ai_settings(&AiSettings::default(), decoded);
+        assert_eq!(merged.agent_custom_instructions, instructions);
+
+        let cleared = merge_masked_ai_settings(&merged, AiSettings::default());
+        assert!(cleared.agent_custom_instructions.is_empty());
+    }
 
     #[test]
     fn merge_preserves_masked_api_key() {

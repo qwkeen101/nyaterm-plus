@@ -246,6 +246,15 @@ impl NyaTermApp {
             return;
         };
 
+        if let Some(field) = id.strip_prefix("script.") {
+            self.apply_script_select(field, value, cx);
+            return;
+        }
+        if let Some(field) = id.strip_prefix("macro.") {
+            self.apply_macro_select(field, value, cx);
+            return;
+        }
+
         if id.starts_with("networktools.") && id.ends_with(".bind") {
             self.networktools.tftp_draft_mut().bind_address = value.to_string();
             cx.notify();
@@ -353,6 +362,12 @@ impl NyaTermApp {
         }
         match id {
             "remote.stats.network" => self.select_stats_network_interface(value, cx),
+            "workspace-layout-titlebar"
+            | "workspace-layout-activity"
+            | "workspace-layout-bottom"
+            | "workspace-layout-panels" => {
+                self.stage_workspace_layout_option(id, value, cx);
+            }
             "appearance-ui-theme" => self.update_appearance_theme(value, cx),
             "appearance-light-theme" => self.update_system_theme(
                 nyaterm_core::themes::appearance::SystemAppearance::Light,
@@ -385,6 +400,15 @@ impl NyaTermApp {
             "appearance-terminal-font-weight-bold" => {
                 if let Ok(weight) = value.parse() {
                     self.set_terminal_font_weight_bold(weight, cx);
+                }
+            }
+            "appearance-theme-mode" => {
+                match value {
+                    "manual" => self
+                        .update_theme_mode(nyaterm_core::themes::appearance::ThemeMode::Manual, cx),
+                    "system" => self
+                        .update_theme_mode(nyaterm_core::themes::appearance::ThemeMode::System, cx),
+                    _ => {}
                 }
             }
             "appearance-cursor-style" => self.set_cursor_style(value, cx),
@@ -726,6 +750,9 @@ impl NyaTermApp {
                         ConnectionEditorSelect::FtpSecurityMode
                     }
                     "connection-editor-ftp-tls-version" => ConnectionEditorSelect::FtpTlsVersion,
+                    "connection-editor-browser-open-mode" => {
+                        ConnectionEditorSelect::BrowserOpenMode
+                    }
                     _ => return,
                 };
                 if select == ConnectionEditorSelect::Group

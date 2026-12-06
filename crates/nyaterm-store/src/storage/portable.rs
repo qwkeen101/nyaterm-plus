@@ -414,6 +414,9 @@ impl ConnectionStore {
         snapshot
             .entities
             .extend(self.load_opaque_portable_entities()?);
+        if snapshot_kind == PortableSnapshotKind::Sync {
+            snapshot.entities.remove("terminal_macros");
+        }
         let mut settings = self.load_settings_value()?;
         set_nested_json_value(
             &mut settings,
@@ -427,6 +430,15 @@ impl ConnectionStore {
         snapshot
             .entities
             .insert("settings".to_string(), serde_json::to_string(&settings)?);
+        // Display may skip unknown protocols; a successful backup may not.
+        let (_, skipped) = self.list_connections_with_report()?;
+        if !skipped.is_empty() {
+            return Err(nyaterm_core::PortableSnapshotError::Codec(format!(
+                "Cannot export an incomplete backup: {} unreadable connection records",
+                skipped.len()
+            ))
+            .into());
+        }
         let sessions = if let Some(sessions) = sessions_override {
             sessions
         } else {
@@ -434,7 +446,13 @@ impl ConnectionStore {
             if snapshot_kind == PortableSnapshotKind::Sync {
                 strip_device_local_ssh_agent_settings(&mut sessions);
             }
-            serde_json::to_value(sessions)?
+            let mut value = serde_json::to_value(sessions)?;
+            // Typed readers perform compatibility migrations. Merge unknown
+            // fields by record identity without replacing their current values.
+            if snapshot_kind == PortableSnapshotKind::Backup {
+                merge_unknown_json(&self.v4_backup_sessions()?, &mut value);
+            }
+            value
         };
         snapshot
             .entities
@@ -495,6 +513,12 @@ impl ConnectionStore {
                 serde_json::json!({"commands":[],"categories":[]}),
             )?)?,
         );
+        if snapshot_kind == PortableSnapshotKind::Backup {
+            snapshot.entities.insert(
+                "terminal_macros".into(),
+                serde_json::to_string(&self.load_terminal_macros()?)?,
+            );
+        }
         snapshot.entities.insert(
             "history".to_string(),
             serde_json::to_string(&if snapshot_kind == PortableSnapshotKind::Sync {
@@ -521,6 +545,11 @@ impl ConnectionStore {
             "notes".to_string(),
             serde_json::to_string(&self.load_notes_snapshot()?)?,
         );
+        // The entities are complete here, which is the first moment the version
+        // can be decided: a backup that carries a browser connection declares a
+        // newer schema so an older build refuses it instead of dropping the
+        // record on the floor.
+        snapshot.declare_backup_schema();
         Ok(snapshot)
     }
 
@@ -558,7 +587,9 @@ impl ConnectionStore {
         Ok(records)
     }
 
-    fn load_opaque_portable_entities(&self) -> Result<BTreeMap<String, String>, StorageError> {
+    pub(super) fn load_opaque_portable_entities(
+        &self,
+    ) -> Result<BTreeMap<String, String>, StorageError> {
         let txn = self.db.begin_read()?;
         let table = match txn.open_table(PORTABLE_OPAQUE_ENTITIES_TABLE) {
             Ok(table) => table,
@@ -586,9 +617,7 @@ impl ConnectionStore {
         snapshot_password: Option<&str>,
     ) -> Result<(), StorageError> {
         validate_raw_snapshot(snapshot)?;
-        if snapshot.meta.schema_version
-            == nyaterm_core::portable_snapshot::FIXED_SYNC_SNAPSHOT_SCHEMA_VERSION
-        {
+        if nyaterm_core::portable_snapshot::is_fixed_sync_schema(snapshot.meta.schema_version) {
             return Err(StorageError::InvalidData(
                 "Cloud sync snapshots require fixed-scope application".into(),
             ));
@@ -787,6 +816,15 @@ impl ConnectionStore {
             }
         }
 
+        let terminal_macros: nyaterm_core::terminal_macro::MacroCatalog = snapshot
+            .entities
+            .get("terminal_macros")
+            .map(|raw| serde_json::from_str(raw))
+            .transpose()?
+            .unwrap_or_default();
+        terminal_macros
+            .validate()
+            .map_err(|_| StorageError::InvalidData("Invalid terminal macro backup".into()))?;
         let txn = self.db.begin_write()?;
         {
             let mut table = txn.open_table(PORTABLE_OPAQUE_ENTITIES_TABLE)?;
@@ -861,6 +899,14 @@ impl ConnectionStore {
             "quick_commands",
             std::convert::identity,
         )?;
+        if snapshot.meta.snapshot_kind == PortableSnapshotKind::Backup {
+            write_json_in_txn(
+                &txn,
+                SETTINGS_TABLE,
+                super::SETTINGS_TERMINAL_MACROS,
+                &terminal_macros,
+            )?;
+        }
         if snapshot.meta.snapshot_kind == PortableSnapshotKind::Backup {
             let history: Vec<CommandHistoryEntry> = read_snapshot_entity(snapshot, "history")?;
             replace_command_history_in_txn(&txn, &history)?;
@@ -1005,6 +1051,7 @@ fn is_known_portable_entity(entity: &str) -> bool {
             | "tunnels"
             | "tunnel_groups"
             | "quick_commands"
+            | "terminal_macros"
             | "history"
             | "master_key_token"
             | "known_hosts"

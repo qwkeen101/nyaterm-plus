@@ -4,7 +4,7 @@ mod mcp_activity;
 mod mcp_setup;
 mod mcp_tasks;
 mod models;
-mod rules;
+pub(super) mod rules;
 mod section;
 
 use crate::theme::ThemePalette;
@@ -24,6 +24,22 @@ fn ai_card(
     )
 }
 
+fn ai_section(
+    palette: ThemePalette,
+    title: impl IntoElement,
+    action: impl IntoElement,
+    content: impl IntoElement,
+) -> gpui::Div {
+    nyaterm_ui::presentation::forms::settings_section_body(
+        palette,
+        Some(title.into_any_element()),
+        None,
+        Some(action.into_any_element()),
+        content.into_any_element(),
+        nyaterm_ui::presentation::forms::SettingsSectionStyle::Plain,
+    )
+}
+
 fn ai_provider_row(
     palette: ThemePalette,
     label: impl Into<SharedString>,
@@ -40,11 +56,13 @@ fn ai_provider_row(
         .child(
             div()
                 .w(px(145.))
-                .text_size(px(12.))
+                .max_w_full()
+                .min_w_0()
+                .text_size(px(13.))
                 .text_color(rgb(palette.text))
                 .child(label.into()),
         )
-        .child(div().min_w(px(170.)).flex_1().child(control))
+        .child(div().min_w(px(170.)).max_w_full().flex_1().child(control))
 }
 
 fn ai_field(

@@ -1,7 +1,8 @@
 use super::ASSET_BATCH_SELECT_PREFIX;
 use super::basis::{asset_batch_kind_counts_label, batch_skip_reasons_label};
 use super::fields::{
-    BatchFieldAction, BatchFieldKey, BatchFieldSpec, BatchRowLayout, FieldBasis, batch_rows,
+    BatchFieldAction, BatchFieldKey, BatchFieldSpec, BatchRowLayout, FieldBasis,
+    batch_field_is_select, batch_rows,
 };
 use crate::features::NyaTermApp;
 use crate::features::assets::BatchEditMode;
@@ -11,51 +12,6 @@ use nyaterm_ui::{
     NyaTabs,
 };
 use rust_i18n::t;
-fn batch_field_is_select(field: BatchFieldKey) -> bool {
-    matches!(
-        field,
-        BatchFieldKey::MoshPrediction
-            | BatchFieldKey::AuthMode
-            | BatchFieldKey::Group
-            | BatchFieldKey::Icon
-            | BatchFieldKey::Encoding
-            | BatchFieldKey::Backspace
-            | BatchFieldKey::SshProfile
-            | BatchFieldKey::TerminalType
-            | BatchFieldKey::SftpCwdFollow
-            | BatchFieldKey::SftpFilenameEncoding
-            | BatchFieldKey::SftpPipelineDepth
-            | BatchFieldKey::SshAlgorithmMode
-            | BatchFieldKey::RdpCertificatePolicy
-            | BatchFieldKey::VncSecurityMode
-            | BatchFieldKey::SshAuthAgentEndpoint
-            | BatchFieldKey::Account
-            | BatchFieldKey::Key
-            | BatchFieldKey::Otp
-            | BatchFieldKey::Proxy
-            | BatchFieldKey::ProxyJump
-            | BatchFieldKey::SerialPort
-            | BatchFieldKey::BaudRate
-            | BatchFieldKey::DataBits
-            | BatchFieldKey::Parity
-            | BatchFieldKey::StopBits
-            | BatchFieldKey::FlowControl
-            | BatchFieldKey::TelnetEnterMode
-            | BatchFieldKey::RdpBackend
-            | BatchFieldKey::RdpDisplayMode
-            | BatchFieldKey::RdpAudio
-            | BatchFieldKey::VncScaleMode
-            | BatchFieldKey::RecordingMode
-            | BatchFieldKey::AgentPolicy
-            | BatchFieldKey::AdbScreenQuality
-            | BatchFieldKey::AdbScreenOrientation
-            | BatchFieldKey::FtpPassiveMode
-            | BatchFieldKey::FtpFilenameEncodingMode
-            | BatchFieldKey::FtpFilenameEncoding
-            | BatchFieldKey::FtpSecurityMode
-            | BatchFieldKey::FtpTlsVersion
-    )
-}
 
 impl NyaTermApp {
     pub(in crate::features) fn asset_batch_edit_window_view(
@@ -65,15 +21,14 @@ impl NyaTermApp {
     ) -> AnyElement {
         let palette = self.theme_palette();
         let draft = self.start_workspace.asset_batch();
+        // Tabs and the click handler must index the same list, so both read the
+        // filtered scope list rather than the full protocol catalog.
         let selected = draft
             .display_kind()
-            .and_then(|kind| {
-                crate::models::ConnectionKindTab::from_batch_kind(kind).position_in_all()
-            })
+            .and_then(|kind| super::batch_editable_kinds().position(|tab| tab.batch_kind() == kind))
             .map(|index| index + 1)
             .unwrap_or(0);
-        let mut tabs = crate::models::ConnectionKindTab::ALL
-            .into_iter()
+        let mut tabs = super::batch_editable_kinds()
             .map(|tab| {
                 let count = draft
                     .counts()
@@ -96,7 +51,7 @@ impl NyaTermApp {
                 .on_select(cx.listener(move |this, index: &usize, _, cx| {
                     let kind = index
                         .checked_sub(1)
-                        .and_then(|index| crate::models::ConnectionKindTab::ALL.get(index))
+                        .and_then(|index| super::batch_editable_kinds().nth(index))
                         .map(|tab| tab.batch_kind());
                     this.set_asset_batch_scope(kind, cx);
                 }))
@@ -475,7 +430,7 @@ impl NyaTermApp {
                     .h(px(32.))
                     .children(
                         self.selects
-                            .field(&field.select_id())
+                            .field(&crate::features::assets::batch_edit::field_policy::batch_field_select_id(field))
                             .map(|entity| NyaSelect::new(&entity)),
                     )
                     .into_any_element()
@@ -516,9 +471,9 @@ impl NyaTermApp {
                     .w_full()
                     .h(px(if multi_line { 80. } else { 32. }))
                     .children(
-                        self.existing_text_input(field.text_input_id())
+                        self.existing_text_input(crate::features::assets::batch_edit::field_policy::batch_field_text_input_id(field))
                             .map(|entity| {
-                                let shell = NyaInputShell::new(field.text_input_id(), &entity)
+                                let shell = NyaInputShell::new(crate::features::assets::batch_edit::field_policy::batch_field_text_input_id(field), &entity)
                                     .height(px(if multi_line { 80. } else { 32. }));
                                 if multi_line {
                                     shell.multi_line()
@@ -549,16 +504,18 @@ impl NyaTermApp {
                 .child(text)
                 .into_any_element()
         };
-        let default_value = field.default_value(
-            draft
-                .display_kind()
-                .and_then(|kind| {
-                    crate::models::ConnectionKindTab::ALL
-                        .into_iter()
-                        .find(|tab| tab.batch_kind() == kind)
-                })
-                .unwrap_or(crate::models::ConnectionKindTab::Ssh),
-        );
+        let default_value =
+            crate::features::assets::batch_edit::field_policy::batch_field_default_value(
+                field,
+                draft
+                    .display_kind()
+                    .and_then(|kind| {
+                        crate::models::ConnectionKindTab::ALL
+                            .into_iter()
+                            .find(|tab| tab.batch_kind() == kind)
+                    })
+                    .unwrap_or(crate::models::ConnectionKindTab::Ssh),
+            );
         let at_default = default_value.is_some_and(|default| {
             if field.is_bool() {
                 draft.bool_value(field).to_string() == default

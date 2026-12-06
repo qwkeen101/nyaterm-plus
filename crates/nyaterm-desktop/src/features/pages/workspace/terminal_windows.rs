@@ -137,7 +137,9 @@ impl NyaTermApp {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .child(strip)
+            .when(!self.workspace_title_tabs_integrated(), |this| {
+                this.child(strip)
+            })
             .child(content)
             .into_any_element()
     }
@@ -166,6 +168,7 @@ impl NyaTermApp {
                     self.workspace_file_manager_content(&id, cx)
                 }
                 crate::models::WorkspaceTabId::Note(id) => self.note_tab_content(&id),
+                crate::models::WorkspaceTabId::Browser(id) => self.browser_tab_content(&id, cx),
                 crate::models::WorkspaceTabId::Plugin(key) => self.plugin_details_content(&key),
                 crate::models::WorkspaceTabId::Settings => {
                     self.settings_view(cx).into_any_element()
@@ -293,7 +296,17 @@ impl NyaTermApp {
                             .workspace_pane_root(&tab_session)
                             .is_some_and(|root| root.contains_session(id))
                     });
-                    if !leaf_focused && !this.text_input_focused(window, cx) {
+                    // This container also receives clicks meant for buttons
+                    // inside the group (a failure view's close button, for
+                    // example). Closing the session clears it first, so the
+                    // stale captured id must not re-activate a session that
+                    // no longer exists — that resurrection kept the title bar
+                    // pinned on the closed session's id.
+                    let session_alive = this.session.has_session(&tab_session)
+                        || this.session.is_disconnected(&tab_session)
+                        || this.remote_desktop.is_session(&tab_session)
+                        || this.session.start_reconnect_is_pending(&tab_session);
+                    if session_alive && !leaf_focused && !this.text_input_focused(window, cx) {
                         this.activate_workspace_pane(active.clone(), cx);
                         this.focus_terminal_session(active, window, cx);
                     }

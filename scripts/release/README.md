@@ -1,14 +1,63 @@
 # Release tooling
 
+## Linux tag-release runners
+
+For `v*` tag runs, `Release` sends Preflight, Linux tests and all Linux packages to the
+repository's self-hosted Ubuntu 22.04 runners:
+
+| Job | Required runner labels |
+| --- | --- |
+| Preflight | `self-hosted`, `Linux`, `X64`, `nyaterm-x64` |
+| Linux rest tests (`linux-x64`) | `self-hosted`, `Linux`, `X64`, `nyaterm-x64` |
+| Linux desktop tests (`linux-desktop`) | `self-hosted`, `Linux`, `ARM64`, `nyaterm-arm64` |
+| Linux x64 | `self-hosted`, `Linux`, `X64`, `nyaterm-x64` |
+| Linux x64 glibc 2.31 | `self-hosted`, `Linux`, `X64`, `nyaterm-x64` |
+| Linux ARM64 | `self-hosted`, `Linux`, `ARM64`, `nyaterm-arm64` |
+
+Both runners must be available to this repository and have Git, curl, tar,
+gzip, unzip and passwordless sudo for the existing apt dependency installer.
+The workflow installs Python 3.12, the pinned Rust toolchain, native build
+dependencies and AppImage tooling. It checks Ubuntu 22.04 before building to
+preserve the glibc 2.35 baseline. Keep enough free disk space for Cargo builds,
+caches and package staging on these persistent machines.
+
+The x64 runner also needs GitHub CLI (`gh`) and a running Docker daemon
+accessible through `sudo -n docker`; Docker group membership is not required.
+Preflight checks these tools before
+checkout, uses the workflow token for GitHub requests, installs its script-test
+dependencies. Self-hosted Cargo output persists outside the checkout in the
+runner's local cache; hosted jobs use the GitHub Actions cache.
+Ubuntu 22.04 has no `minisign` apt package; Preflight installs the upstream
+static Linux release through `scripts/ci/install-minisign.sh`, with a pinned
+version and SHA-256, before running the signature tests.
+Package jobs start after Preflight and the three-platform tests succeed.
+The standard x64 and glibc 2.31 jobs queue on the single x64 runner. Focal keeps
+its pinned Ubuntu 20.04 container and explicitly forwards build metadata through
+sudo, with the runner's UID/GID for output ownership. Its workflow installs
+SHA-256-verified Buildx 0.20.1 through `scripts/ci/install-docker-buildx.sh` and
+uses `sudo docker buildx build --builder default --load`, including on Docker
+installations that otherwise select the legacy builder.
+
+Branch-based manual releases default to hosted runners and can select
+`self_hosted_linux=true` for a rehearsal matching tag builds. Main snapshots,
+ordinary CI and standalone manual Focal builds use hosted runners. Windows/macOS
+packages and publication also retain their existing runners.
+A tag build queues until its matching self-hosted runner is
+available; there is no automatic hosted-runner fallback.
+
 ## Release size and diagnostics
 
-Ordinary release builds use Thin LTO, one codegen unit, optimization level 3,
-and symbol stripping for the application and MCP on all desktop platforms.
+Ordinary release builds disable cross-crate LTO (`lto = false`) and use
+optimization level 3 and symbol stripping for the application and MCP on all
+desktop platforms. Codegen units default to
+one, with a package override of 16 for `nyaterm-app` to allow parallel code
+generation. Its dependencies and MCP retain the default of one.
 The `nyaterm-i18n` optimization-level override remains in place for the known
 macOS x64 compiler issue. Linux Focal builds inherit the same release profile.
 Development builds and separately released native components are unaffected.
-See [the size comparison](size-optimization.md) for the measured Linux results,
-benchmark method and platform validation limits.
+Build time, peak memory and binary size with this profile still require
+measurement, including in the Focal builder. With `lto = false`, Cargo can still
+perform local Thin LTO within crates that use multiple codegen units.
 
 Panic unwinding remains enabled: executor and plugin workers rely on catching
 panics. A stripped release still records the panic message and source location,
@@ -166,16 +215,30 @@ packages, manifests, hashes, release notes and per-target source records for 30
 days. This is distinct from OS code signing/notarization.
 
 `source_ref` is resolved once to a full SHA. Reusing `source_run_id` requires a
-verified signed candidate from a completed run of this repository's Release workflow, complete v2
+completed run of this repository's Release workflow and complete v2
 source/version/target/variant/compiler/lockfile/build-configuration records and
-package hashes. The existing signed candidate is verified and reused byte for
-byte, without resigning or regenerating manifests. Incomplete historical runs
-must rebuild all packages, including glibc 2.31. Supported v1 records remain
+package hashes. Recovery automatically selects one of two paths:
+
+- An existing signed `release-candidate` is verified and reused byte for byte,
+  without resigning or regenerating manifests. An expired or ambiguous candidate
+  fails recovery rather than falling back to raw packages.
+- If no candidate exists, all seven `NyaTerm-*` and seven `provenance-*` artifacts
+  must be present, unexpired and carry GitHub SHA256 digests. The source Preflight
+  and all six Rust test jobs must have succeeded. Package jobs may have been
+  cancelled after uploading their artifacts. Recovery strictly verifies each
+  downloaded archive digest, then the original provenance and package inventory,
+  before signing updater payloads and generating a new candidate. It skips Rust
+  tests and compilation in the new run.
+
+Incomplete raw inventories must rebuild the missing packages in the original
+run before recovery. Supported v1 records remain
 readable with `release_provenance.py verify --legacy`, but cannot authorize a
 new publication. Reuse is
 allowed for signed rehearsals as well as publication; build-only mode does not
-accept it. Keep the dispatch ref and source checkout at the same reviewed
-candidate when recording evidence.
+accept it. A recovery dispatch can use an updated workflow on `main` while
+`source_ref` remains the full original source SHA. The standalone recovery helper
+is loaded from the workflow revision into `RUNNER_TEMP`; the frozen checkout and
+its build-configuration identity remain unchanged.
 
 Release notes use `scripts/release/notes/<version>.md` when present, otherwise a
 local Git history summary. The 2.0.0 notes include the required manual portable
@@ -218,6 +281,41 @@ Manual runs and the Sunday 03:00 Asia/Shanghai schedule (`0 19 * * 6` UTC) run
 full regular CI. `Rust gate` and `Docs gate` always report. Rust changes retain
 Linux x64, macOS arm64 and Windows x64 tests. Rust 1.99.1 is pinned in the root
 `rust-toolchain.toml`; frozen diagnostic builds keep their requested compiler.
+
+Rust CI, snapshots and formal releases call the same `rust-tests.yml` workflow
+at a frozen full source SHA. Its six jobs cover desktop/rest separately on
+Linux, macOS and Windows. New release packages wait for every job to pass;
+verified candidate recovery retains its existing provenance and signature gates.
+Linux tests use Ubuntu 22.04. Pull requests stay on hosted x64 runners; version
+tags and self-hosted rehearsals run rest tests on `nyaterm-x64` and desktop tests
+natively on `nyaterm-arm64`, allowing both suites to run on separate machines.
+Each test job allows 90 minutes, with separate caches and reports per matrix label.
+
+`python scripts/ci/test_rust.py --suite full` is the local and CI test entry point.
+`desktop` and `rest` select the same disjoint stages used by the matrix. Install
+cargo-nextest 0.9.152 first. The script sets the CI compilation flags (no dev/test
+debug info or incremental builds) and a 16 MiB test stack. Desktop tests run in
+separate processes with two concurrent tests; other crates allow four. Process
+lifecycle fixtures have an additional single-test group. There are no automatic
+failure retries. Ordinary tests have a five-minute deadline; encrypted sync and
+store tests allow fifteen minutes. Application custom harnesses and all doctests
+remain on Cargo, and ACP fixtures retain their explicit test-support feature.
+Run as an ordinary user so permission tests exercise the actual OS restrictions.
+Do not rebuild into the same target directory while tests are executing.
+
+Test logs, JUnit and stage summaries live under `artifacts/rust-tests/` and
+`artifacts/nextest/`; CI uploads them on success or failure for 14 days. Reports
+record the source SHA, tool versions, test counts, exit status and durations.
+Compilation/discovery failures and unexpectedly empty test suites fail the job.
+Existing Windows native shell/resource, SSH lifecycle and tmux jobs remain gates.
+
+For a rehearsal matching the release Linux machines, dispatch `Release` from the
+reviewed candidate revision with `source_ref` set to that same full SHA,
+`verify_release=true`, `upload_release=false`, and `self_hosted_linux=true`.
+The runner choice covers preflight, tests, native packages and focal packages.
+A tag still automatically builds, verifies and publishes; rehearsals do not move
+tags, alter the existing draft or publish downstream channels. After a rehearsal
+passes, the existing `source_run_id` flow can publish the identical signed bytes.
 
 `python scripts/ci/test_scripts.py` discovers script tests. Real Cargo/WiX
 integration classes are excluded from this common suite and run explicitly on
@@ -269,10 +367,24 @@ Prefer **Re-run failed jobs** on the original Release run. A partial channel
 write can resume with the same verified candidate; a published GitHub release
 can finish a failed receipt upload without changing its bytes. For a new
 publication run, use `source_run_id` from a complete signed rehearsal or an
-interrupted publication with a saved verified candidate, and the same frozen
-`source_ref`. The source run must have completed; it need not have succeeded if
-publication failed after candidate verification. Keep repository build variables unchanged;
-build configuration identity is checked during reuse.
+interrupted publication, and the same frozen `source_ref`. If interruption
+occurred before candidate creation, the raw recovery requirements above apply.
+The source run must have completed; its overall conclusion may be failed or
+cancelled. Keep repository build variables unchanged; build configuration
+identity is checked during reuse. Keep the existing tag and draft release.
+
+For example, after the recovery workflow changes reach `main`:
+
+```sh
+gh workflow run release.yml --ref main \
+  -f version=2.1.0 -f upload_release=true \
+  -f source_run_id=47499437141 \
+  -f source_ref=13013b0b79ca88e1030e358f30e0b0e0994f6460
+```
+
+Use `upload_release=false` and `verify_release=true` to validate and sign without
+publishing. Do not omit `source_ref` after updating `main`: it must still match
+the original package provenance and, for publication, the existing version tag.
 
 The `channel-preimage-<attempt>` artifact is saved before writes, and
 `channel-recovery-<attempt>` records progress even on failure (90-day retention).

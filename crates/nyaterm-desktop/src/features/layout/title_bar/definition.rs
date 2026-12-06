@@ -1,4 +1,5 @@
 use gpui::{Action, Context, SharedString};
+use nyaterm_core::models::workspace_layout::BaseLayoutMode;
 use nyaterm_ui::NyaMenuItem;
 
 use super::session_toolbar::SessionToolbarAction;
@@ -42,6 +43,9 @@ pub(crate) enum TitleMenuCommand {
         session_id: String,
         action: SessionToolbarAction,
     },
+    SetWorkspaceLayoutMode(BaseLayoutMode),
+    EnterWorkspaceFocus,
+    WorkspaceLayoutSettings,
     TogglePanelFloating,
     TogglePanelMultiOpen,
     ResetPanelLayout,
@@ -84,6 +88,12 @@ impl TitleMenuCommand {
             Self::OpenSettings => Box::new(shortcuts::OpenSettings),
             Self::ToggleLeftSidebar => Box::new(shortcuts::ToggleLeftSidebar),
             Self::ToggleRightSidebar => Box::new(shortcuts::ToggleRightSidebar),
+            Self::SetWorkspaceLayoutMode(BaseLayoutMode::Standard) => {
+                Box::new(shortcuts::SetStandardLayout)
+            }
+            Self::SetWorkspaceLayoutMode(BaseLayoutMode::Compact) => {
+                Box::new(shortcuts::SetCompactLayout)
+            }
             Self::TerminalCopy => Box::new(shortcuts::TerminalCopy),
             Self::TerminalPaste => Box::new(shortcuts::TerminalPaste),
             Self::TerminalFind => Box::new(shortcuts::TerminalFind),

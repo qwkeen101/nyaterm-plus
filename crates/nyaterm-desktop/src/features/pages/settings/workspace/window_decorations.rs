@@ -1,10 +1,11 @@
+use crate::features::pages::settings::global_search::item as settings_search_item;
 use gpui::{Context, IntoElement, SharedString, div, prelude::*, px};
 use nyaterm_core::models::window_decoration::WindowDecoration;
-use nyaterm_ui::{NYA_FORM_CONTROL_HEIGHT_PX, NyaSelect, NyaSelectOption};
+use nyaterm_ui::{NyaSelect, NyaSelectOption};
 use rust_i18n::t;
 
 use crate::features::pages::settings::panel::SettingsPanel;
-use crate::features::pages::settings::{settings_form_row, settings_form_section};
+use crate::features::pages::settings::{settings_preference_row, settings_preference_section};
 
 impl SettingsPanel {
     pub(super) fn window_decorations_section(
@@ -30,20 +31,29 @@ impl SettingsPanel {
             state.set_placeholder(t!("settings.windowDecorationsUnknown"), cx);
         });
         let palette = self.theme_palette();
-        settings_form_section(
-            palette,
-            Some(t!("settings.windowDecorations")),
-            None,
-            settings_form_row(
+        gpui::div().min_w_0().child(
+            settings_preference_section(
                 palette,
-                t!("settings.windowDecorations"),
-                Some(SharedString::from(t!("settings.windowDecorationsDesc"))),
-                div()
-                    .id("appearance-window-decorations-control")
-                    .w_full()
-                    .h(px(NYA_FORM_CONTROL_HEIGHT_PX))
-                    .child(NyaSelect::new(&select)),
-            ),
+                Some(t!("settings.windowDecorations")),
+                None,
+                settings_search_item(
+                    "settings.windowDecorations",
+                    settings_preference_row(
+                        palette,
+                        self.content_width,
+                        t!("settings.windowDecorations"),
+                        Some(SharedString::from(t!("settings.windowDecorationsDesc"))),
+                        div()
+                            .id("appearance-window-decorations-control")
+                            .w_full()
+                            .h(px(self.ui_metrics().form_control_height()))
+                            .child(NyaSelect::new(&select).metrics(self.ui_metrics())),
+                    )
+                    .into_any_element(),
+                    cx,
+                ),
+            )
+            .into_any_element(),
         )
     }
 }

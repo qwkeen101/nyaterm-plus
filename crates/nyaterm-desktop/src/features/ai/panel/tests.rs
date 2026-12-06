@@ -2,15 +2,20 @@ mod approvals;
 mod composer_height;
 mod history_and_streaming;
 mod native_decisions;
+mod native_probe;
 mod pickers;
+mod process_layout;
+mod questionnaire;
+mod questionnaire_probe;
 mod text_selection;
+mod transcript_invalidation;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
 use super::layout::AiPanelLayout;
 use super::{AiAgentStepPresentation, AiMentionCandidate, AiPanel, AiPanelSnapshot};
-use crate::features::ai::panel::transcript::{AiTranscriptRow, AiTranscriptUpdate};
+use crate::features::ai::panel::transcript::{AiTranscriptRow, transcript_update};
 use crate::features::runtime_jobs::{AiAgentStepStatus, AiAgentStepView};
 use gpui::{
     AppContext as _, Bounds, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
@@ -993,86 +998,6 @@ fn switching_conversations_resumes_tail_following_even_with_the_same_message_ids
     assert!(vcx.debug_bounds("ai-message-message-23").is_some());
 }
 
-#[test]
-fn mixed_transcript_preserves_card_indices_and_remeasures_changed_agent_details() {
-    let root = TestConfigDir::new("nyaterm-ai-transcript-projection");
-    let mut cx = TestAppContext::single();
-    let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
-    let (app, vcx) = compact_host(&mut cx, root.path());
-    let mut previous =
-        vcx.update(|_, cx| app.read(cx).ai_panel.read(cx).snapshot().unwrap().clone());
-    previous.messages = (0..2).map(transcript_message).collect::<Vec<_>>().into();
-    previous.agent_steps = (0..20)
-        .map(|step_index| AiAgentStepPresentation {
-            step: AiAgentStepView {
-                kind: crate::features::ai::presentation::AiAgentStepKind::Command,
-                source_message_id: None,
-                command_card_id: None,
-                exit_code: None,
-                step_index,
-                status: AiAgentStepStatus::Completed,
-                title: "Fixture step".to_string(),
-                detail: String::new(),
-                thought: None,
-                command: None,
-                observation: Some("Fixture output".to_string()),
-            },
-            thought_open: false,
-            output_open: false,
-        })
-        .collect::<Vec<_>>()
-        .into();
-    previous.command_cards = (0..10)
-        .map(|index| AiCommandCard {
-            id: format!("card-{index}"),
-            title: "Fixture command".to_string(),
-            command: "echo fixture".to_string(),
-            explanation: String::new(),
-            risk_level: None,
-            risk_reason: None,
-            expected_effect: String::new(),
-            rollback: None,
-            category: None,
-            references: Vec::new(),
-            target_terminal_session_id: None,
-            target: None,
-        })
-        .collect::<Vec<_>>()
-        .into();
-    let old_rows = AiTranscriptRow::project(&previous);
-    assert_eq!(old_rows.len(), 26);
-    assert!(matches!(
-        old_rows[2],
-        AiTranscriptRow::AgentStep {
-            index: 4,
-            step_index: 4
-        }
-    ));
-    assert!(matches!(
-        old_rows[25],
-        AiTranscriptRow::Command { index: 7, .. }
-    ));
-
-    let mut next = previous.clone();
-    next.messages = (0..3).map(transcript_message).collect::<Vec<_>>().into();
-    let mut steps = next.agent_steps.to_vec();
-    steps[19].output_open = true;
-    next.agent_steps = steps.into();
-    let rows = AiTranscriptRow::project(&next);
-    let update = AiTranscriptUpdate::between(Some(&previous), &next, &old_rows, &rows);
-    assert_eq!(
-        update.splice,
-        Some((2..2, 1)),
-        "insert before the retained agent and command rows"
-    );
-    assert_eq!(
-        update.remeasure,
-        vec![18..19],
-        "expanded output changes only its own row height"
-    );
-    assert!(!update.reset);
-}
-
 fn chat_card(id: &str) -> AiCommandCard {
     AiCommandCard {
         id: id.into(),
@@ -1142,7 +1067,7 @@ fn reasoning_only_rows_leave_steps_to_the_final_message() {
     answer.step.source_message_id = Some("message-2".into());
     snapshot.agent_steps = vec![step, answer].into();
     snapshot.expanded_execution_groups = vec!["message-0".into()].into();
-    let rows = AiTranscriptRow::project(&snapshot);
+    let rows = AiTranscriptRow::project(&snapshot.transcript_view());
     assert!(rows.iter().any(|row| matches!(
         row,
         AiTranscriptRow::ActivityMessage {
@@ -1164,144 +1089,6 @@ fn reasoning_only_rows_leave_steps_to_the_final_message() {
             "{key:?} is rendered by more than one transcript row"
         );
     }
-}
-
-#[test]
-fn transcript_deduplicates_ids_and_preserves_unrelated_commands_and_old_text() {
-    use crate::features::ai::presentation::{AiAgentStepKind, AiCommandPhase};
-    let root = TestConfigDir::new("nyaterm-ai-card-dedup");
-    let mut cx = TestAppContext::single();
-    let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
-    let (app, vcx) = compact_host(&mut cx, root.path());
-    let mut snapshot =
-        vcx.update(|_, cx| app.read(cx).ai_panel.read(cx).snapshot().unwrap().clone());
-    let mut message = transcript_message(0);
-    let original = "Agent proposed `echo fixture`; legacy note";
-    Arc::make_mut(&mut message).content = original.into();
-    Arc::make_mut(&mut message).command_cards =
-        vec![chat_card("agent-fixture"), chat_card("agent-fixture")];
-    snapshot.messages = vec![message].into();
-    snapshot.command_cards = vec![
-        chat_card("agent-fixture"),
-        chat_card("different-id"),
-        chat_card("different-id"),
-    ]
-    .into();
-    snapshot.agent_steps = vec![linked_command_step(AiAgentStepStatus::Running)].into();
-    let rows = AiTranscriptRow::project(&snapshot);
-    assert_eq!(rows.len(), 2);
-    assert!(matches!(&rows[1], AiTranscriptRow::Command { id, index: 1 } if id == "different-id"));
-    assert_eq!(snapshot.card_owner("agent-fixture"), Some("message-0"));
-    assert_eq!(snapshot.messages[0].content, original);
-    assert_eq!(
-        snapshot.command_phase(&chat_card("agent-fixture")),
-        AiCommandPhase::Running
-    );
-    snapshot.agent_steps = Vec::new().into();
-    assert_eq!(
-        snapshot.command_phase(&chat_card("agent-fixture")),
-        AiCommandPhase::HistoryUnknown
-    );
-    let mut final_step = linked_command_step(AiAgentStepStatus::Completed);
-    final_step.step.kind = AiAgentStepKind::FinalAnswer;
-    final_step.step.command_card_id = None;
-    snapshot.agent_steps = vec![final_step.clone()].into();
-    assert_eq!(AiTranscriptRow::project(&snapshot).len(), 2);
-    final_step.step.source_message_id = Some("unrelated-message".into());
-    snapshot.agent_steps = vec![final_step].into();
-    assert_eq!(
-        AiTranscriptRow::project(&snapshot).len(),
-        3,
-        "unrelated steps must remain visible"
-    );
-}
-
-#[test]
-fn linked_execution_changes_remeasure_only_the_owning_message() {
-    let root = TestConfigDir::new("nyaterm-ai-linked-height");
-    let mut cx = TestAppContext::single();
-    let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
-    let (app, vcx) = compact_host(&mut cx, root.path());
-    let mut previous =
-        vcx.update(|_, cx| app.read(cx).ai_panel.read(cx).snapshot().unwrap().clone());
-    let mut messages = (0..3).map(transcript_message).collect::<Vec<_>>();
-    Arc::make_mut(&mut messages[0]).command_cards = vec![chat_card("agent-fixture")];
-    previous.messages = messages.into();
-    previous.agent_steps = vec![linked_command_step(AiAgentStepStatus::Running)].into();
-    let mut next = previous.clone();
-    let mut steps = next.agent_steps.to_vec();
-    steps[0].step.status = AiAgentStepStatus::Completed;
-    steps[0].step.observation = Some("resource output".into());
-    steps[0].output_open = true;
-    next.agent_steps = steps.into();
-    let update = AiTranscriptUpdate::between(
-        Some(&previous),
-        &next,
-        &AiTranscriptRow::project(&previous),
-        &AiTranscriptRow::project(&next),
-    );
-    assert_eq!(update.remeasure, vec![0..1]);
-    assert!(update.splice.is_none() && !update.remeasure_all && !update.reset);
-}
-
-#[test]
-fn advancing_and_stopping_agent_refreshes_activity_in_retained_rows() {
-    let root = TestConfigDir::new("nyaterm-ai-step-activity");
-    let mut cx = TestAppContext::single();
-    let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
-    let (app, vcx) = compact_host(&mut cx, root.path());
-    let mut previous =
-        vcx.update(|_, cx| app.read(cx).ai_panel.read(cx).snapshot().unwrap().clone());
-    let mut planning = linked_command_step(AiAgentStepStatus::Planning);
-    planning.step.kind = crate::features::ai::presentation::AiAgentStepKind::Planning;
-    planning.step.command_card_id = None;
-    planning.step.source_message_id = None;
-    previous.agent_steps = vec![planning.clone()].into();
-    previous.running = true;
-    assert!(previous.step_is_active(0));
-
-    let mut next = previous.clone();
-    planning.step.step_index = 1;
-    next.agent_steps = vec![next.agent_steps[0].clone(), planning].into();
-    assert!(!next.step_is_active(0));
-    assert!(next.step_is_active(1));
-    let update = AiTranscriptUpdate::between(
-        Some(&previous),
-        &next,
-        &AiTranscriptRow::project(&previous),
-        &AiTranscriptRow::project(&next),
-    );
-    assert!(update.splice.is_some());
-    assert!(
-        !AiTranscriptRow::project(&next)
-            .iter()
-            .any(|row| { matches!(row, AiTranscriptRow::AgentStep { step_index: 0, .. }) }),
-        "earlier auxiliary activity is collapsed"
-    );
-
-    previous = next.clone();
-    next.running = false;
-    assert!(!next.step_is_active(1));
-    let update = AiTranscriptUpdate::between(
-        Some(&previous),
-        &next,
-        &AiTranscriptRow::project(&previous),
-        &AiTranscriptRow::project(&next),
-    );
-    assert!(update.splice.is_some() && !update.reset);
-    assert!(
-        !AiTranscriptRow::project(&next)
-            .iter()
-            .any(|row| { matches!(row, AiTranscriptRow::AgentStep { .. }) })
-    );
-    next.agent_history_expanded = true;
-    assert_eq!(
-        AiTranscriptRow::project(&next)
-            .iter()
-            .filter(|row| { matches!(row, AiTranscriptRow::AgentStep { .. }) })
-            .count(),
-        2
-    );
 }
 
 #[test]
@@ -1341,15 +1128,12 @@ fn command_buttons_and_running_animation_match_execution_phase_in_a_narrow_panel
                 .is_some(),
             phase.offers_approval()
         );
-        assert_eq!(
+        assert!(
             vcx.debug_bounds("ai-command-insert-agent-fixture")
-                .is_some(),
-            phase.offers_reuse()
+                .is_none()
         );
-        assert_eq!(
-            vcx.debug_bounds("ai-command-save-agent-fixture").is_some(),
-            phase.offers_reuse()
-        );
+        assert!(vcx.debug_bounds("ai-command-save-agent-fixture").is_none());
+        assert!(vcx.debug_bounds("ai-command-more-agent-fixture").is_some());
         assert!(vcx.debug_bounds("ai-command-copy-agent-fixture").is_some());
         assert_eq!(
             vcx.debug_bounds("ai-running-agent-fixture").is_some(),
@@ -1369,8 +1153,9 @@ fn command_buttons_and_running_animation_match_execution_phase_in_a_narrow_panel
     );
     assert!(
         vcx.debug_bounds("ai-command-insert-agent-fixture")
-            .is_some()
+            .is_none()
     );
+    assert!(vcx.debug_bounds("ai-command-more-agent-fixture").is_some());
 }
 
 #[test]
@@ -1478,9 +1263,15 @@ fn native_plan_stays_in_request_history_but_questions_remain_visible_and_focused
     let plan_selector: &'static str =
         Box::leak(format!("ai-activity-plan-{user_id}").into_boxed_str());
     assert!(
-        vcx.debug_bounds(plan_selector).is_some(),
-        "expanding the request shows the native plan in the activity card"
+        vcx.debug_bounds(plan_selector).is_none(),
+        "opening the request keeps the plan collapsed"
     );
+    let toggle_selector: &'static str =
+        Box::leak(format!("ai-activity-plan-toggle-{user_id}-content").into_boxed_str());
+    let toggle = vcx.debug_bounds(toggle_selector).unwrap();
+    vcx.simulate_click(toggle.center(), gpui::Modifiers::default());
+    compact_draw(&app, vcx);
+    assert!(vcx.debug_bounds(plan_selector).is_some());
     vcx.update(|_, cx| app.update(cx, |app, cx| {
         app.ai.toggle_execution_group(user_id.clone());
         let call = AgentToolRegistry::parse(&[], r#"{"action":"request_user_input","arguments":{"questions":[{"id":"service","question":"Which service?"}]}}"#).unwrap();
@@ -1500,13 +1291,19 @@ fn native_plan_stays_in_request_history_but_questions_remain_visible_and_focused
         let snapshot = panel.snapshot().unwrap();
         assert!(snapshot.expanded_execution_groups.is_empty());
         assert!(
-            snapshot.native_answer_inputs[0]
+            snapshot
+                .native_questionnaire
+                .as_ref()
+                .unwrap()
+                .read(cx)
+                .input(0)
+                .unwrap()
                 .read(cx)
                 .component_focus_handle(cx)
                 .is_focused(window)
         );
         assert!(
-            AiTranscriptRow::project(snapshot)
+            AiTranscriptRow::project(&snapshot.transcript_view())
                 .iter()
                 .any(|row| { matches!(row, AiTranscriptRow::NativeRun { history: false, .. }) })
         );
@@ -1578,9 +1375,15 @@ fn execution_disclosures_accept_keyboard_and_mouse_without_following_a_long_scri
             .expanded_execution_groups()
             .contains(&user_id)
     }));
-    assert!(vcx.debug_bounds("ai-command-body-agent-fixture").is_none());
+    assert!(
+        vcx.debug_bounds("ai-command-body-agent-fixture")
+            .unwrap()
+            .size
+            .height
+            <= px(116.)
+    );
     let command_toggle = vcx
-        .debug_bounds("ai-command-toggle-agent-fixture-content")
+        .debug_bounds("ai-command-script-agent-fixture-content")
         .unwrap();
     vcx.simulate_click(command_toggle.center(), gpui::Modifiers::default());
     compact_draw(&app, vcx);
@@ -1593,7 +1396,7 @@ fn execution_disclosures_accept_keyboard_and_mouse_without_following_a_long_scri
     assert!(!vcx.update(|_, cx| scroll.read(cx).is_following_tail()));
     let viewport = vcx.debug_bounds("ai-transcript-viewport").unwrap();
     let command_toggle = vcx
-        .debug_bounds("ai-command-toggle-agent-fixture-content")
+        .debug_bounds("ai-command-script-agent-fixture-content")
         .unwrap();
     assert!(command_toggle.top() >= viewport.top());
     assert!(command_toggle.bottom() <= viewport.bottom());
@@ -1612,7 +1415,13 @@ fn execution_disclosures_accept_keyboard_and_mouse_without_following_a_long_scri
             .expanded_command_scripts()
             .contains("agent-fixture")
     }));
-    assert!(vcx.debug_bounds("ai-command-body-agent-fixture").is_none());
+    assert!(
+        vcx.debug_bounds("ai-command-body-agent-fixture")
+            .unwrap()
+            .size
+            .height
+            <= px(116.)
+    );
     let selector = Box::leak(format!("ai-execution-toggle-{user_id}-content").into_boxed_str());
     let execution_toggle = vcx.debug_bounds(selector).unwrap();
     vcx.simulate_click(execution_toggle.center(), gpui::Modifiers::default());
@@ -1624,13 +1433,13 @@ fn execution_disclosures_accept_keyboard_and_mouse_without_following_a_long_scri
             .contains(&user_id)
     }));
     assert!(
-        vcx.debug_bounds("ai-command-toggle-agent-fixture")
+        vcx.debug_bounds("ai-command-script-agent-fixture")
             .is_none()
     );
 }
 
 #[test]
-fn historic_steps_without_a_command_card_fold_their_script_inside_the_request() {
+fn historic_steps_without_a_command_card_show_a_preview_inside_the_request() {
     let root = TestConfigDir::new("nyaterm-ai-historic-command");
     let mut cx = TestAppContext::single();
     let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
@@ -1647,8 +1456,7 @@ fn historic_steps_without_a_command_card_fold_their_script_inside_the_request() 
         snapshot.agent_steps = vec![step].into();
         snapshot.expanded_execution_groups = vec!["message-0".into()].into();
     });
-    assert!(vcx.debug_bounds("step-command-message-1-0").is_some());
-    assert!(vcx.debug_bounds("ai-step-command-body-0").is_none());
+    assert!(vcx.debug_bounds("ai-step-command-body-0").is_some());
     assert!(vcx.debug_bounds("ai-answer-message-2").is_some());
     edit_panel_snapshot(&app, vcx, |snapshot| {
         snapshot.expanded_command_scripts = vec!["step-command-message-1-0".into()].into();
@@ -1683,7 +1491,7 @@ fn request_disclosure_keeps_the_user_and_final_answer_visible_and_hides_commands
         snapshot.agent_steps = vec![step].into();
     });
     let collapsed = vcx.update(|_, cx| app.read(cx).ai_panel.read(cx).snapshot().unwrap().clone());
-    let rows = AiTranscriptRow::project(&collapsed);
+    let rows = AiTranscriptRow::project(&collapsed.transcript_view());
     assert_eq!(rows.len(), 3);
     assert!(matches!(
         &rows[0],
@@ -1704,10 +1512,16 @@ fn request_disclosure_keeps_the_user_and_final_answer_visible_and_hides_commands
     });
     assert!(vcx.debug_bounds("ai-message-message-1").is_some());
     assert!(
-        vcx.debug_bounds("ai-command-toggle-agent-fixture")
+        vcx.debug_bounds("ai-command-script-agent-fixture")
             .is_some()
     );
-    assert!(vcx.debug_bounds("ai-command-body-agent-fixture").is_none());
+    assert!(
+        vcx.debug_bounds("ai-command-body-agent-fixture")
+            .unwrap()
+            .size
+            .height
+            <= px(116.)
+    );
     assert!(vcx.debug_bounds("ai-answer-message-3").is_some());
     edit_panel_snapshot(&app, vcx, |snapshot| {
         snapshot.expanded_command_scripts = vec!["agent-fixture".into()].into();
@@ -1717,7 +1531,7 @@ fn request_disclosure_keeps_the_user_and_final_answer_visible_and_hides_commands
             .unwrap()
             .size
             .height
-            > px(62.)
+            > px(116.)
     );
     assert!(
         vcx.debug_bounds("ai-command-output-agent-fixture")
@@ -1728,62 +1542,16 @@ fn request_disclosure_keeps_the_user_and_final_answer_visible_and_hides_commands
     });
     assert!(vcx.debug_bounds("ai-command-body-agent-fixture").is_none());
     assert!(vcx.debug_bounds("ai-answer-message-3").is_some());
-    assert_eq!(AiTranscriptRow::project(&collapsed).len(), 3);
-}
-
-#[test]
-fn execution_groups_do_not_merge_requests_or_promote_tool_narration_to_final_answers() {
-    use crate::features::ai::panel::execution::AiExecutionGroup;
-    use crate::features::ai::presentation::{AiAgentStepKind, AiResponsePhase};
-    let root = TestConfigDir::new("nyaterm-ai-request-boundaries");
-    let mut cx = TestAppContext::single();
-    let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
-    let (app, vcx) = compact_host(&mut cx, root.path());
-    let mut snapshot =
-        vcx.update(|_, cx| app.read(cx).ai_panel.read(cx).snapshot().unwrap().clone());
-    let mut messages: Vec<_> = (0..6).map(transcript_message).collect();
-    for index in [1, 2, 4, 5] {
-        Arc::make_mut(&mut messages[index]).role = AiMessageRole::Assistant;
-    }
-    Arc::make_mut(&mut messages[1]).command_cards = vec![chat_card("agent-first")];
-    Arc::make_mut(&mut messages[4]).command_cards = vec![chat_card("agent-second")];
-    snapshot.messages = messages.into();
-    let groups = AiExecutionGroup::project(&snapshot);
-    assert_eq!(groups.len(), 2);
-    assert_eq!(groups[0].id, "message-0");
-    assert_eq!(groups[0].final_message, Some(2));
-    assert_eq!(groups[1].id, "message-3");
-    assert_eq!(groups[1].final_message, Some(5));
-    snapshot.expanded_execution_groups = vec!["message-0".into()].into();
-    let rows = AiTranscriptRow::project(&snapshot);
-    assert!(
-        rows.iter()
-            .any(|row| matches!(row, AiTranscriptRow::ActivityMessage { index: 1, .. }))
-    );
-    assert!(
-        !rows
-            .iter()
-            .any(|row| matches!(row, AiTranscriptRow::ActivityMessage { index: 4, .. }))
-    );
-    let mut step = linked_command_step(AiAgentStepStatus::Running);
-    step.step.kind = AiAgentStepKind::ToolProgress;
-    step.step.command_card_id = None;
-    step.step.source_message_id = Some("message-5".into());
-    snapshot.agent_steps = vec![step].into();
-    snapshot.running = true;
-    snapshot.streaming_assistant_id = Some("message-5".into());
-    snapshot.response_phase = AiResponsePhase::ToolArguments;
-    let groups = AiExecutionGroup::project(&snapshot);
-    assert!(!groups[0].is_live(&snapshot));
-    assert!(groups[1].is_live(&snapshot));
     assert_eq!(
-        groups[1].final_message, None,
-        "tool narration stays in the process"
+        AiTranscriptRow::project(&collapsed.transcript_view()).len(),
+        3
     );
 }
 
 #[test]
-fn tool_preparation_belongs_to_the_streaming_message_and_remeasures_it() {
+fn tool_preparation_updates_the_summary_without_a_duplicate_step_row() {
+    use nyaterm_ai_gpui::transcript::{AiActivityStatus, AiActivitySummary};
+
     use crate::features::ai::presentation::{AiAgentStepKind, AiResponsePhase};
     let root = TestConfigDir::new("nyaterm-ai-inline-progress");
     let mut cx = TestAppContext::single();
@@ -1807,21 +1575,28 @@ fn tool_preparation_belongs_to_the_streaming_message_and_remeasures_it() {
     step.step.title = "Tool tool".into();
     step.step.detail = "Streaming arguments (+2 chars)".into();
     next.agent_steps = vec![step].into();
-    let rows = AiTranscriptRow::project(&next);
+    let rows = AiTranscriptRow::project(&next.transcript_view());
     assert_eq!(rows.len(), 1, "preparation becomes one execution header");
     assert!(matches!(&rows[0], AiTranscriptRow::Execution { .. }));
-    let update = AiTranscriptUpdate::between(
+    let update = transcript_update(
         Some(&previous),
         &next,
-        &AiTranscriptRow::project(&previous),
+        &AiTranscriptRow::project(&previous.transcript_view()),
         &rows,
     );
     assert!(update.splice.is_some());
     next.expanded_execution_groups = vec!["message-0".into()].into();
     edit_panel_snapshot(&app, vcx, |snapshot| *snapshot = next.clone());
     assert!(vcx.debug_bounds("ai-thinking-message-0").is_none());
-    assert!(vcx.debug_bounds("ai-agent-step-0").is_some());
-    assert!(vcx.debug_bounds("ai-step-running-0").is_some());
+    assert!(vcx.debug_bounds("ai-agent-step-0").is_none());
+    assert!(vcx.debug_bounds("ai-activity-detail-message-0").is_some());
+    let AiTranscriptRow::Execution { group } = &rows[0] else {
+        panic!("preparation must belong to the request activity summary");
+    };
+    assert_eq!(
+        AiActivitySummary::project(&next.transcript_view(), group).status,
+        AiActivityStatus::Running
+    );
 }
 
 #[test]
@@ -1852,9 +1627,15 @@ fn command_expansion_preserves_results_and_approval_shows_the_complete_script() 
         vcx.debug_bounds("ai-command-thought-agent-fixture")
             .is_none()
     );
-    assert!(vcx.debug_bounds("ai-command-body-agent-fixture").is_none());
     assert!(
-        vcx.debug_bounds("ai-command-toggle-agent-fixture")
+        vcx.debug_bounds("ai-command-body-agent-fixture")
+            .unwrap()
+            .size
+            .height
+            <= px(116.)
+    );
+    assert!(
+        vcx.debug_bounds("ai-command-script-agent-fixture")
             .is_some()
     );
     let previous = vcx.update(|_, cx| app.read(cx).ai_panel.read(cx).snapshot().unwrap().clone());
@@ -1866,14 +1647,14 @@ fn command_expansion_preserves_results_and_approval_shows_the_complete_script() 
             .unwrap()
             .size
             .height
-            > px(62.)
+            > px(116.)
     );
     let next = vcx.update(|_, cx| app.read(cx).ai_panel.read(cx).snapshot().unwrap().clone());
-    let update = AiTranscriptUpdate::between(
+    let update = transcript_update(
         Some(&previous),
         &next,
-        &AiTranscriptRow::project(&previous),
-        &AiTranscriptRow::project(&next),
+        &AiTranscriptRow::project(&previous.transcript_view()),
+        &AiTranscriptRow::project(&next.transcript_view()),
     );
     assert_eq!(update.remeasure, vec![1..2]);
     edit_panel_snapshot(&app, vcx, |snapshot| {
@@ -1889,7 +1670,7 @@ fn command_expansion_preserves_results_and_approval_shows_the_complete_script() 
             .unwrap()
             .size
             .height
-            > px(62.)
+            > px(116.)
     );
     assert!(
         vcx.debug_bounds("ai-command-script-agent-fixture")
@@ -1926,35 +1707,37 @@ fn long_commands_and_collapsed_output_fit_light_and_dark_panel_layouts() {
         let viewport = vcx.debug_bounds("ai-transcript-viewport").unwrap();
         assert!(command.left() >= viewport.left() && command.right() <= viewport.right());
         assert!(
-            command.size.height <= px(62.),
+            command.size.height <= px(116.),
             "long command preview must stay bounded"
         );
         assert!(
             vcx.debug_bounds("ai-command-script-agent-fixture")
                 .is_some()
         );
-        let result = vcx.debug_bounds("ai-command-result-agent-fixture").unwrap();
-        assert!(result.top() < command.top(), "results precede the command");
+        let result = vcx.debug_bounds("ai-command-output-agent-fixture").unwrap();
+        assert!(
+            result.top() >= command.bottom(),
+            "output follows its command"
+        );
         assert!(
             vcx.debug_bounds("ai-command-output-agent-fixture")
                 .is_some()
         );
-        for selector in [
-            "ai-command-output-agent-fixture-content",
-            "ai-command-details-agent-fixture-content",
-        ] {
-            let content = vcx.debug_bounds(selector).unwrap();
-            let card = vcx.debug_bounds("ai-command-agent-fixture").unwrap();
-            assert_eq!(content.size.height, px(20.));
-            assert!(
-                content.left() - card.left() < px(16.),
-                "disclosures must align with the card's left padding"
-            );
-            assert!(
-                content.size.width < card.size.width * 0.75,
-                "disclosure buttons must keep their content width"
-            );
-        }
+        let content = vcx
+            .debug_bounds("ai-command-output-agent-fixture-content")
+            .unwrap();
+        let card = vcx.debug_bounds("ai-command-agent-fixture").unwrap();
+        assert_eq!(content.size.height, px(20.));
+        assert!(content.left() >= card.left() && content.right() <= card.right());
+        assert!(
+            vcx.debug_bounds("ai-command-output-body-agent-fixture")
+                .is_none()
+        );
+        assert!(
+            vcx.debug_bounds("ai-command-details-agent-fixture-content")
+                .is_none()
+        );
+        assert!(vcx.debug_bounds("ai-command-more-agent-fixture").is_some());
         assert!(vcx.debug_bounds("ai-command-copy-agent-fixture").is_some());
     }
 }

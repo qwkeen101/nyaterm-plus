@@ -3,6 +3,7 @@ use gpui::{
     MouseDownEvent, MouseUpEvent, Render, TestAppContext, VisualTestContext, Window, div, point,
     prelude::*, px,
 };
+use nyaterm_core::quick_command_script::variables::QuickCommandVariableDef;
 use nyaterm_core::{
     AppRuntime, QuickCommand, QuickCommandCategory, RuntimeMode, test_support::TestTempDir,
 };
@@ -179,7 +180,7 @@ fn quick_command_editor_segmented_select_shows_options_and_saves_profile() {
             "segmented"
         );
         assert!(
-            app.number_input_fields_snapshot()
+            app.text_input_fields_snapshot()
                 .contains_key("quick-command.editor.segmented-interval")
         );
     });
@@ -205,12 +206,37 @@ fn quick_command_editor_segmented_select_shows_options_and_saves_profile() {
             nyaterm_core::QuickCommandSegmentedSendMode::Character,
             cx,
         );
-        app.commands.apply_quick_editor_input(
-            crate::models::QuickCommandEditorField::SegmentedInterval,
-            "0.25".into(),
-        );
-        app.save_quick_command_editor(cx);
     });
+    draw(cx);
+    let interval = app.read_with(cx, |app, _| {
+        app.existing_text_input("quick-command.editor.segmented-interval")
+            .unwrap()
+    });
+    assert_eq!(interval.read_with(cx, |input, cx| input.value(cx)), "0.02");
+    for text in ["18446744073709551.615", "300.001"] {
+        cx.update(|window, cx| {
+            window.focus(&interval.read(cx).component_focus_handle(cx), cx);
+        });
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input(text);
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.focus_text_input_if_present("quick-command.editor.command", window, cx);
+            });
+        });
+        draw(cx);
+        assert_eq!(interval.read_with(cx, |input, cx| input.value(cx)), text);
+        app.read_with(cx, |app, _| {
+            assert_eq!(
+                app.commands
+                    .quick_editor()
+                    .unwrap()
+                    .segmented_send_interval_input,
+                text
+            );
+        });
+    }
+    app.update(cx, |app, cx| app.save_quick_command_editor(cx));
     // Saving uses the real blocking store worker, outside GPUI's test executor.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
@@ -237,7 +263,7 @@ fn quick_command_editor_segmented_select_shows_options_and_saves_profile() {
             send.mode,
             nyaterm_core::QuickCommandSegmentedSendMode::Character
         );
-        assert_eq!(send.interval_ms, 250);
+        assert_eq!(send.interval_ms, 300_001);
     });
 }
 
@@ -480,7 +506,7 @@ fn variable_prompt_state() -> crate::models::QuickCommandVariablePromptState {
         segmented_send: None,
         variables: ["host", "user"]
             .into_iter()
-            .map(|name| crate::models::QuickCommandVariableDef {
+            .map(|name| QuickCommandVariableDef {
                 raw: format!("{{{{{name}}}}}"),
                 name: name.into(),
                 options: Vec::new(),
@@ -490,8 +516,8 @@ fn variable_prompt_state() -> crate::models::QuickCommandVariablePromptState {
     }
 }
 
-fn text_variable(name: &str, value: &str) -> crate::models::QuickCommandVariableDef {
-    crate::models::QuickCommandVariableDef {
+fn text_variable(name: &str, value: &str) -> QuickCommandVariableDef {
+    QuickCommandVariableDef {
         raw: format!("{{{{{name}}}}}"),
         name: name.into(),
         options: Vec::new(),
@@ -499,8 +525,8 @@ fn text_variable(name: &str, value: &str) -> crate::models::QuickCommandVariable
     }
 }
 
-fn select_variable(name: &str, options: &[&str]) -> crate::models::QuickCommandVariableDef {
-    crate::models::QuickCommandVariableDef {
+fn select_variable(name: &str, options: &[&str]) -> QuickCommandVariableDef {
+    QuickCommandVariableDef {
         raw: format!("{{{{{name}}}}}"),
         name: name.into(),
         options: options.iter().map(ToString::to_string).collect(),
@@ -509,7 +535,7 @@ fn select_variable(name: &str, options: &[&str]) -> crate::models::QuickCommandV
 }
 
 fn variable_prompt_with(
-    variables: Vec<crate::models::QuickCommandVariableDef>,
+    variables: Vec<QuickCommandVariableDef>,
 ) -> crate::models::QuickCommandVariablePromptState {
     crate::models::QuickCommandVariablePromptState {
         command_id: "cmd".into(),

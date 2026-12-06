@@ -8,7 +8,7 @@ pub(crate) mod spice;
 use futures::channel::mpsc::UnboundedReceiver;
 use gpui::Pixels;
 use nyaterm_core::CredentialPromptKind;
-use nyaterm_core::mac_address::MacAddressFormat;
+use nyaterm_core::mac_address::{MacAddressCase, MacAddressFormat};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread;
@@ -79,6 +79,7 @@ pub(crate) enum ConnectionEditorSelect {
     Parity,
     StopBits,
     FlowControl,
+    BrowserOpenMode,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -129,6 +130,9 @@ pub(crate) enum ConnectionEditorField {
     NewGroupName,
     Description,
     Host,
+    /// Start address of a browser connection. Kept apart from `Host` so a URL
+    /// never lands in a field the transport layer reads as a hostname.
+    BrowserUrl,
     Port,
     Username,
     AgentEnvironmentVariable,
@@ -200,6 +204,7 @@ impl ConnectionEditorField {
             | Self::NewGroupName
             | Self::Description
             | Self::Host
+            | Self::BrowserUrl
             | Self::Port
             | Self::Username
             | Self::Domain
@@ -350,6 +355,14 @@ pub(crate) struct ConnectionEditorState {
     pub(crate) pending_group_parent_id: Option<String>,
     pub(crate) host: String,
     pub(crate) port: String,
+    /// Start address of a browser connection, kept unnormalized while editing so
+    /// the user's own spelling survives until save.
+    pub(crate) browser_url: String,
+    /// `auto` | `embedded` | `external`; stored verbatim.
+    pub(crate) browser_open_mode: String,
+    /// Whether this page may load over a certificate the platform rejects, as
+    /// appliance consoles with self-signed certificates require.
+    pub(crate) browser_allow_invalid_certificates: bool,
     pub(crate) username: String,
     pub(crate) domain: String,
     pub(crate) auth_mode: String,
@@ -588,9 +601,10 @@ impl ConnectionEditorState {
     pub(crate) fn password_account_id(&self) -> Option<&str> {
         match self.kind {
             ConnectionKindTab::Ssh | ConnectionKindTab::Telnet => self.account_id.as_deref(),
-            ConnectionKindTab::Rdp | ConnectionKindTab::Vnc | ConnectionKindTab::Spice => {
-                self.password_id.as_deref()
-            }
+            ConnectionKindTab::Rdp
+            | ConnectionKindTab::Vnc
+            | ConnectionKindTab::Spice
+            | ConnectionKindTab::Browser => self.password_id.as_deref(),
             _ => None,
         }
         .filter(|id| !id.is_empty())
@@ -621,6 +635,9 @@ pub(crate) struct ActionLinkMenuAction {
     pub(crate) label: String,
     pub(crate) target: ActionLinkTarget,
     pub(crate) mac_format: Option<MacAddressFormat>,
+    /// Rendered as an `AA`/`aa` token after the verb; never part of the label
+    /// or the hover hint, which stay `verb + actual string`.
+    pub(crate) mac_case: Option<MacAddressCase>,
     pub(crate) is_default: bool,
 }
 

@@ -38,6 +38,7 @@ impl NyaTermApp {
         let data_directory_notice = self.runtime.data_dir_notice().map(str::to_string);
         SettingsSnapshot {
             chrome: SettingsChrome {
+                metrics: self.effective_ui_metrics(),
                 palette,
                 surface: self.shell_surface_color(palette.bg),
                 transparent_bg: self.shell_transparent_color(palette.bg),
@@ -47,6 +48,14 @@ impl NyaTermApp {
             active_tab,
             settings: SettingsPresentation {
                 summary: Arc::new(self.settings.summary().clone()),
+                workspace_layout: Some(
+                    self.settings
+                        .workspace_layout_draft()
+                        .cloned()
+                        .unwrap_or_else(|| self.live_workspace_layout_preferences()),
+                ),
+                workspace_layout_mode: self.workspace_layout_mode(),
+                workspace_focus_active: self.workspace_focus_active(),
                 startup_options: super::workspace::startup::startup_options(
                     self.connection_state.groups(),
                     self.connection_state.connections(),
@@ -92,6 +101,7 @@ impl NyaTermApp {
                     .map(Into::into),
             },
             ai: AiSettingsPresentation {
+                action_editor: self.ai.action_editor().clone(),
                 providers: self.ai.provider_view().clone(),
                 config: Arc::new(nyaterm_core::mask_ai_settings(self.ai.pending_settings())),
                 header_errors: Arc::new(self.ai.settings_header_errors()),
@@ -123,7 +133,7 @@ impl NyaTermApp {
                 github_auth: self.cloud_sync.github_auth().clone(),
             },
             translation: self.translation.settings_view(
-                self.shell
+                self.settings
                     .settings_draft_snapshot()
                     .map(|base| (&base.translation_settings, &base.translation_secret_draft)),
             ),
@@ -132,7 +142,7 @@ impl NyaTermApp {
             },
             text_inputs: self.text_input_fields_snapshot(),
             number_inputs: self.number_input_fields_snapshot(),
-            draft_open: self.shell.has_settings_draft(),
+            draft_open: self.settings.has_settings_draft(),
             draft_dirty,
             validation_error: draft_dirty
                 .then(|| self.pending_settings_validation_error())

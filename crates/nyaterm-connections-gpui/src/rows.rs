@@ -16,6 +16,7 @@ pub const CONNECTION_LIST_PADDING_PX: f32 = 6.;
 pub struct ConnectionRow {
     pub id: String,
     pub name: String,
+    pub tags: Vec<String>,
     pub depth: usize,
     pub palette: ThemePalette,
     pub selected: bool,
@@ -32,6 +33,18 @@ pub fn saved_connection_row(
     view: ConnectionRow,
     hover_viewport: &gpui::ScrollHandle,
 ) -> Stateful<Div> {
+    saved_connection_row_with_metrics(
+        view,
+        hover_viewport,
+        nyaterm_ui::sizing::UiMetrics::default(),
+    )
+}
+
+pub fn saved_connection_row_with_metrics(
+    view: ConnectionRow,
+    hover_viewport: &gpui::ScrollHandle,
+    metrics: nyaterm_ui::sizing::UiMetrics,
+) -> Stateful<Div> {
     let selected = view.selected;
     let keyboard_active = view.keyboard_active;
     let show_before = view.drop_before;
@@ -44,7 +57,7 @@ pub fn saved_connection_row(
         .id(SharedString::from(row_selector.clone()))
         .debug_selector(move || row_selector.clone())
         .relative()
-        .h(px(CONNECTION_LIST_ROW_HEIGHT_PX))
+        .h(px(metrics.connection_row_height()))
         // The list scrolls sideways, so a row is at least the panel width and
         // grows past it when the name is long.
         .min_w(relative(1.))
@@ -99,7 +112,10 @@ pub fn saved_connection_row(
                             // Full name, never clipped — the list scrolls to reach it.
                             .whitespace_nowrap()
                             .child(view.name),
-                    ),
+                    )
+                    .when(!view.tags.is_empty(), |this| {
+                        this.child(connection_tags(&view.id, &view.tags, palette))
+                    }),
                 ConnectionDetailsHoverCard::new(
                     view.id.clone(),
                     view.details,
@@ -143,4 +159,145 @@ pub fn saved_connection_row(
                     .bg(rgb(palette.link)),
             )
         })
+}
+
+fn connection_tags(id: &str, tags: &[String], palette: ThemePalette) -> Div {
+    let badge = || {
+        div()
+            .h(px(16.))
+            .px(px(4.))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(rgb(palette.border))
+            .text_size(px(10.))
+            .text_color(rgb(palette.text_dimmed))
+            .flex()
+            .items_center()
+    };
+    div()
+        .max_w(px(192.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .children(tags.iter().take(2).enumerate().map(|(index, tag)| {
+            let selector = format!("connection-row-tag-{id}-{index}");
+            badge()
+                .debug_selector(move || selector.clone())
+                .min_w_0()
+                .max_w(px(96.))
+                .child(div().min_w_0().truncate().child(tag.clone()))
+        }))
+        .when(tags.len() > 2, |this| {
+            let selector = format!("connection-row-tag-overflow-{id}");
+            this.child(
+                badge()
+                    .debug_selector(move || selector.clone())
+                    .flex_none()
+                    .child(format!("+{}", tags.len() - 2)),
+            )
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::{
+        AppContext as _, Context, IntoElement as _, ParentElement as _, Render, ScrollHandle,
+        Styled as _, TestAppContext, Window, div, px,
+    };
+    use nyaterm_ui::{apply_component_theme, theme_palette};
+
+    use super::{CONNECTION_ACTION_CLEARANCE_PX, ConnectionRow, saved_connection_row};
+
+    struct TaggedRows {
+        scroll: ScrollHandle,
+    }
+
+    impl Render for TaggedRows {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            let palette = theme_palette("github-dark");
+            div().flex().flex_col().children((0..=4).map(|count| {
+                saved_connection_row(
+                    ConnectionRow {
+                        id: count.to_string(),
+                        name: "Production".into(),
+                        tags: (0..count)
+                            .map(|index| format!("very-long-production-tag-{index}"))
+                            .collect(),
+                        depth: 0,
+                        palette,
+                        selected: false,
+                        keyboard_active: false,
+                        drop_before: false,
+                        drop_after: false,
+                        drop_inside: false,
+                        icon: div().size(px(16.)).into_any_element(),
+                        details: Vec::new().into(),
+                        share_text: String::new(),
+                    },
+                    &self.scroll,
+                )
+            }))
+        }
+    }
+
+    #[gpui::test]
+    fn rows_show_at_most_two_bounded_tags_and_keep_overflow_clear_of_actions(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            apply_component_theme(
+                theme_palette("github-dark"),
+                gpui::font("Inter"),
+                px(16.),
+                cx,
+            )
+        });
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| TaggedRows {
+                scroll: ScrollHandle::new(),
+            });
+            nyaterm_ui::nya_root(view, window, cx)
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        for count in 0..=4 {
+            for index in 0..4 {
+                let bounds = cx.debug_bounds(Box::leak(
+                    format!("connection-row-tag-{count}-{index}").into_boxed_str(),
+                ));
+                assert_eq!(bounds.is_some(), index < count.min(2));
+                if let Some(bounds) = bounds {
+                    assert_eq!(bounds.size.height, px(16.));
+                    assert!(bounds.size.width > px(0.) && bounds.size.width <= px(96.));
+                }
+            }
+            let overflow = cx.debug_bounds(Box::leak(
+                format!("connection-row-tag-overflow-{count}").into_boxed_str(),
+            ));
+            assert_eq!(overflow.is_some(), count > 2);
+            if let Some(overflow) = overflow {
+                let first = cx
+                    .debug_bounds(Box::leak(
+                        format!("connection-row-tag-{count}-0").into_boxed_str(),
+                    ))
+                    .unwrap();
+                let second = cx
+                    .debug_bounds(Box::leak(
+                        format!("connection-row-tag-{count}-1").into_boxed_str(),
+                    ))
+                    .unwrap();
+                let trigger = cx
+                    .debug_bounds(Box::leak(
+                        format!("connection-row-name-{count}").into_boxed_str(),
+                    ))
+                    .unwrap();
+                assert!(first.right() < second.left());
+                assert!(second.right() < overflow.left());
+                assert!(overflow.size.width > px(0.));
+                assert!(overflow.right() - first.left() <= px(192.));
+                assert!(trigger.right() - overflow.right() >= px(CONNECTION_ACTION_CLEARANCE_PX));
+            }
+        }
+    }
 }

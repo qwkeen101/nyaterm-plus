@@ -5,7 +5,7 @@ use gpui::{
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 
-use crate::sizing::{form_control_height, form_control_size};
+use crate::sizing::{UiDensity, UiMetrics, form_control_size};
 
 type NyaButtonClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -19,25 +19,32 @@ pub enum NyaButtonVariant {
 
 #[derive(IntoElement)]
 pub struct NyaButton {
+    metrics: Option<UiMetrics>,
     id: SharedString,
     label: SharedString,
+    rich_label: Option<AnyElement>,
     icon_path: Option<SharedString>,
     content: Option<AnyElement>,
     variant: NyaButtonVariant,
     height: Option<Pixels>,
+    width: Option<Pixels>,
     radius: Option<Pixels>,
     text_color: Option<Hsla>,
     text_size: Option<Pixels>,
+    font_family: Option<SharedString>,
     font_weight: Option<FontWeight>,
     small: bool,
     compact: bool,
     form_control: bool,
     input_surface: bool,
     full_width: bool,
+    cursor_pointer: bool,
     label_left: bool,
     selected: bool,
+    selected_colors: Option<(Hsla, Hsla)>,
     disabled: bool,
     loading: bool,
+    tab_stop: bool,
     autofocus: bool,
     focus_handle: Option<FocusHandle>,
     accessibility_label: Option<SharedString>,
@@ -48,25 +55,32 @@ pub struct NyaButton {
 impl NyaButton {
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
         Self {
+            metrics: None,
             id: id.into(),
             label: label.into(),
+            rich_label: None,
             icon_path: None,
             content: None,
             variant: NyaButtonVariant::Secondary,
             height: None,
+            width: None,
             radius: None,
             text_color: None,
             text_size: None,
+            font_family: None,
             font_weight: None,
             small: false,
             compact: false,
             form_control: false,
             input_surface: false,
             full_width: false,
+            cursor_pointer: false,
             label_left: false,
             selected: false,
+            selected_colors: None,
             disabled: false,
             loading: false,
+            tab_stop: true,
             autofocus: false,
             focus_handle: None,
             accessibility_label: None,
@@ -77,6 +91,15 @@ impl NyaButton {
 
     pub fn content(mut self, content: impl IntoElement) -> Self {
         self.content = Some(content.into_any_element());
+        self
+    }
+
+    /// Replace the visible label with composed content, e.g. several styled
+    /// text runs. Unlike `content()` this is still the label's single flex
+    /// child, so it never adds a trailing gap, and the plain `label` stays the
+    /// accessible fallback.
+    pub fn rich_label(mut self, content: impl IntoElement) -> Self {
+        self.rich_label = Some(content.into_any_element());
         self
     }
 
@@ -95,6 +118,18 @@ impl NyaButton {
         self
     }
 
+    pub fn metrics(mut self, metrics: UiMetrics) -> Self {
+        self.metrics = Some(metrics);
+        self
+    }
+
+    /// Pin the button to an exact width so rows with different label lengths
+    /// still share one hit target and one hover surface.
+    pub fn width(mut self, width: Pixels) -> Self {
+        self.width = Some(width);
+        self
+    }
+
     pub fn radius(mut self, radius: Pixels) -> Self {
         self.radius = Some(radius);
         self
@@ -107,6 +142,12 @@ impl NyaButton {
 
     pub fn text_size(mut self, size: Pixels) -> Self {
         self.text_size = Some(size);
+        self
+    }
+
+    /// Render the label in a caller-chosen font, e.g. monospace for addresses.
+    pub fn font_family(mut self, family: impl Into<SharedString>) -> Self {
+        self.font_family = Some(family.into());
         self
     }
 
@@ -142,6 +183,13 @@ impl NyaButton {
         self
     }
 
+    /// Show the hand cursor over this button. Kit buttons default to the arrow
+    /// cursor except for link variants, so actionable ghost buttons opt in.
+    pub fn cursor_pointer(mut self) -> Self {
+        self.cursor_pointer = true;
+        self
+    }
+
     /// Align the single button label to the start of the available content width.
     pub fn label_left(mut self) -> Self {
         self.label_left = true;
@@ -153,6 +201,12 @@ impl NyaButton {
         self
     }
 
+    /// Override only this button's selected fill and border, preserving normal hover/focus styles.
+    pub fn selected_colors(mut self, background: impl Into<Hsla>, border: impl Into<Hsla>) -> Self {
+        self.selected_colors = Some((background.into(), border.into()));
+        self
+    }
+
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
         self
@@ -160,6 +214,12 @@ impl NyaButton {
 
     pub fn loading(mut self, loading: bool) -> Self {
         self.loading = loading;
+        self
+    }
+
+    /// Let a composite control own keyboard navigation for its button rows.
+    pub fn tab_stop(mut self, tab_stop: bool) -> Self {
+        self.tab_stop = tab_stop;
         self
     }
 
@@ -192,11 +252,19 @@ impl NyaButton {
         self.on_click = Some(Box::new(handler));
         self
     }
-}
 
-impl RenderOnce for NyaButton {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let icon_only = self.label.is_empty() && self.icon_path.is_some() && self.content.is_none();
+    // In debug builds the fluent builder has a large stack frame. Finish it
+    // before rendering the kit button so those frames do not accumulate inside
+    // deeply nested surfaces such as workspace Markdown previews.
+    #[inline(never)]
+    fn build(self, window: &mut Window, cx: &mut App) -> Button {
+        let metrics = self
+            .metrics
+            .unwrap_or_else(|| crate::sizing::window_ui_metrics(window, cx));
+        let icon_only = self.label.is_empty()
+            && self.rich_label.is_none()
+            && self.icon_path.is_some()
+            && self.content.is_none();
         if self.autofocus && !self.disabled && !self.loading {
             // Initialize the same keyed focus state used by gpui-kit's Button.
             // Render it in this scope below so its focus ring and keyboard clicks
@@ -221,27 +289,33 @@ impl RenderOnce for NyaButton {
             }
         } else if self.text_color.is_some()
             || self.text_size.is_some()
+            || self.font_family.is_some()
             || self.font_weight.is_some()
             || self.label_left
+            || self.rich_label.is_some()
         {
             // Kit's label container sets its own size. Style the label itself,
-            // retaining one visible label and its accessible name.
+            // retaining one visible label and its accessible name. A rich label
+            // replaces only the text runs, never the flex slot they live in.
+            let label_view = div()
+                .min_w_0()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .when(self.label_left, |this| this.flex_1().text_left())
+                .when_some(self.text_color, |this, color| this.text_color(color))
+                .when_some(self.text_size, |this, size| this.text_size(size))
+                .when_some(self.font_family, |this, family| this.font_family(family))
+                .when_some(self.font_weight, |this, weight| this.font_weight(weight));
+            let label_view = match self.rich_label {
+                Some(content) => label_view.child(content),
+                None => label_view.child(self.label.clone()),
+            };
             button = button
                 .accessibility_label(
                     self.accessibility_label
                         .unwrap_or_else(|| self.label.clone()),
                 )
-                .child(
-                    div()
-                        .min_w_0()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .when(self.label_left, |this| this.flex_1().text_left())
-                        .when_some(self.text_color, |this, color| this.text_color(color))
-                        .when_some(self.text_size, |this, size| this.text_size(size))
-                        .when_some(self.font_weight, |this, weight| this.font_weight(weight))
-                        .child(self.label),
-                );
+                .child(label_view);
         } else {
             if let Some(label) = self.accessibility_label {
                 button = button.accessibility_label(label);
@@ -260,17 +334,30 @@ impl RenderOnce for NyaButton {
         if self.compact {
             button = button.compact();
         }
+        if !self.small
+            && !self.compact
+            && (metrics.density == UiDensity::Compact || metrics.form_control_height() > 32.)
+        {
+            button = button.h(gpui::px(metrics.form_control_height()));
+        }
         if self.form_control {
+            let height = gpui::px(self.text_size.map_or_else(
+                || metrics.form_control_height(),
+                |size| metrics.form_control_height_for_line(f32::from(size) * 1.5),
+            ));
             button = button
                 .with_size(form_control_size())
-                .h(form_control_height())
-                .min_w(form_control_height())
-                .px_3()
+                .h(height)
+                .min_w(height)
+                .px(gpui::px(metrics.panel_padding()))
                 .flex_none()
-                .when(icon_only, |this| this.w(form_control_height()).px_0());
+                .when(icon_only, |this| this.w(height).px_0());
         }
         if self.full_width {
             button = button.w_full();
+        }
+        if self.cursor_pointer {
+            button = button.cursor_pointer();
         }
         if self.selected {
             button = button.selected(true);
@@ -290,6 +377,9 @@ impl RenderOnce for NyaButton {
         if let Some(height) = self.height {
             button = button.h(height);
         }
+        if let Some(width) = self.width {
+            button = button.w(width);
+        }
         if self.input_surface {
             button = button.bg(crate::theme_bridge::input_surface_color(cx));
         }
@@ -299,12 +389,26 @@ impl RenderOnce for NyaButton {
         if let Some(radius) = self.radius {
             button = button.rounded(radius);
         }
-        button.disabled(self.disabled).render(window, cx)
+        if self.selected
+            && let Some((background, border)) = self.selected_colors
+        {
+            button = button.bg(background).border_color(border);
+        }
+        button.disabled(self.disabled).tab_stop(self.tab_stop)
+    }
+}
+
+impl RenderOnce for NyaButton {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        // Keep the kit render in this element scope for keyed focus state.
+        self.build(window, cx).render(window, cx)
     }
 }
 
 #[derive(IntoElement)]
 pub struct NyaIconButton {
+    metrics: Option<UiMetrics>,
+    form_control: bool,
     id: SharedString,
     icon_path: SharedString,
     icon_size: Option<Pixels>,
@@ -322,6 +426,8 @@ pub struct NyaIconButton {
 impl NyaIconButton {
     pub fn new(id: impl Into<SharedString>, icon_path: impl Into<SharedString>) -> Self {
         Self {
+            metrics: None,
+            form_control: false,
             id: id.into(),
             icon_path: icon_path.into(),
             icon_size: None,
@@ -339,6 +445,11 @@ impl NyaIconButton {
 
     pub fn icon_size(mut self, size: Pixels) -> Self {
         self.icon_size = Some(size);
+        self
+    }
+
+    pub fn metrics(mut self, metrics: UiMetrics) -> Self {
+        self.metrics = Some(metrics);
         self
     }
 
@@ -371,8 +482,9 @@ impl NyaIconButton {
     }
 
     /// Gives a trailing input action the same height and a square hit target.
-    pub fn form_control(self) -> Self {
-        self.size(form_control_height())
+    pub fn form_control(mut self) -> Self {
+        self.form_control = true;
+        self
     }
 
     pub fn disabled(mut self, disabled: bool) -> Self {
@@ -401,7 +513,10 @@ impl NyaIconButton {
 }
 
 impl RenderOnce for NyaIconButton {
-    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let metrics = self
+            .metrics
+            .unwrap_or_else(|| crate::sizing::window_ui_metrics(window, cx));
         let icon = Icon::default()
             .path(self.icon_path)
             .when_some(self.icon_size, |icon, size| icon.with_size(size));
@@ -417,7 +532,15 @@ impl RenderOnce for NyaIconButton {
         if let Some(toggled) = self.toggled {
             button = button.toggled(toggled);
         }
-        if let Some(size) = self.size {
+        let size = self.size.or_else(|| {
+            if self.form_control {
+                Some(gpui::px(metrics.form_control_height()))
+            } else {
+                (self.metrics.is_some() || metrics.density == UiDensity::Compact)
+                    .then(|| gpui::px(metrics.panel_action_size()))
+            }
+        });
+        if let Some(size) = size {
             button = button.size(size).flex_none();
         }
         if let Some(color) = self.color {
@@ -438,7 +561,7 @@ mod tests {
     use gpui::{
         Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent,
         Keystroke, ParentElement as _, Render, Styled as _, TestAppContext, VisualTestContext,
-        Window, div,
+        Window, div, px,
     };
 
     use super::NyaButton;
@@ -447,6 +570,68 @@ mod tests {
         show_button: bool,
         other_focus: FocusHandle,
         clicks: usize,
+    }
+
+    struct RichLabelHost {
+        form_control: bool,
+        clicks: usize,
+    }
+
+    impl Render for RichLabelHost {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let mut button = NyaButton::new("rich-label-button", "")
+                .icon("icons/copy.svg")
+                .rich_label(
+                    div()
+                        .w(px(96.))
+                        .h(px(16.))
+                        .debug_selector(|| "rich-label-content".into())
+                        .child("Copy address"),
+                )
+                .accessibility_label("Copy address")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.clicks += 1;
+                    cx.notify();
+                }));
+            if self.form_control {
+                button = button.form_control();
+            }
+            div().size_full().child(
+                div().flex().child(
+                    div()
+                        .debug_selector(|| "rich-label-button-bounds".into())
+                        .child(button),
+                ),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn icon_with_rich_label_renders_and_clicks_without_a_plain_label(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (host, cx) = cx.add_window_view(|_, _| RichLabelHost {
+            form_control: false,
+            clicks: 0,
+        });
+        for (index, form_control) in [false, true].into_iter().enumerate() {
+            host.update(cx, |host, cx| {
+                host.form_control = form_control;
+                cx.notify();
+            });
+            cx.update(|window, cx| {
+                let _ = window.draw(cx);
+            });
+            let label = cx
+                .debug_bounds("rich-label-content")
+                .expect("rich label must render even when the plain label is empty");
+            let button = cx.debug_bounds("rich-label-button-bounds").unwrap();
+            assert_eq!(label.size.width, px(96.));
+            assert!(label.origin.x >= button.origin.x);
+            assert!(label.right() <= button.right());
+            assert!(button.size.width > label.size.width);
+            cx.simulate_click(label.center(), gpui::Modifiers::default());
+            assert_eq!(host.read_with(cx, |host, _| host.clicks), index + 1);
+        }
     }
 
     fn press_enter(cx: &mut VisualTestContext) {

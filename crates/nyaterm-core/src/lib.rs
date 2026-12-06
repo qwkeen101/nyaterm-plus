@@ -5,6 +5,8 @@ pub mod ai;
 pub mod app_identity;
 pub mod ascend_npu;
 pub mod assets;
+pub mod automation;
+pub mod browser;
 pub mod capabilities;
 pub mod character_encoding;
 pub mod cloud_sync;
@@ -50,6 +52,7 @@ pub mod ssh_keys;
 pub mod sync_schema;
 pub mod temporary_connection;
 pub mod terminal;
+pub mod terminal_macro;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 pub mod vnc_known_hosts;

@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::sizing::{form_control_height, form_control_size};
+use crate::sizing::{UiMetrics, form_control_size};
 use crate::theme_bridge::input_surface_color;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -96,10 +96,16 @@ impl RenderOnce for NyaSwitch {
     }
 }
 
+struct CheckboxFocusObserver {
+    handler: std::rc::Rc<std::cell::RefCell<Option<NyaToggleHandler>>>,
+    _subscriptions: Vec<Subscription>,
+}
+
 #[derive(IntoElement)]
 pub struct NyaCheckbox {
     id: SharedString,
     label: Option<SharedString>,
+    accessibility_label: Option<SharedString>,
     detail: Option<SharedString>,
     checked: bool,
     truncate_label: bool,
@@ -107,6 +113,7 @@ pub struct NyaCheckbox {
     indeterminate: bool,
     disabled: bool,
     on_click: Option<NyaToggleHandler>,
+    on_focus_change: Option<NyaToggleHandler>,
 }
 
 impl NyaCheckbox {
@@ -114,6 +121,7 @@ impl NyaCheckbox {
         Self {
             id: id.into(),
             label: None,
+            accessibility_label: None,
             detail: None,
             checked: false,
             truncate_label: false,
@@ -121,11 +129,17 @@ impl NyaCheckbox {
             indeterminate: false,
             disabled: false,
             on_click: None,
+            on_focus_change: None,
         }
     }
 
     pub fn label(mut self, label: impl Into<SharedString>) -> Self {
         self.label = Some(label.into());
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
         self
     }
 
@@ -161,6 +175,15 @@ impl NyaCheckbox {
 
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
+        self
+    }
+
+    /// Observe keyboard focus without changing the selection or stealing focus.
+    pub fn on_focus_change(
+        mut self,
+        handler: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_focus_change = Some(Box::new(handler));
         self
     }
 
@@ -200,6 +223,37 @@ impl RenderOnce for NyaCheckbox {
             .use_keyed_state(self.id.clone(), cx, |_, cx| cx.focus_handle())
             .read(cx)
             .clone();
+        if let Some(handler) = self.on_focus_change {
+            // GPUI dispatches focus after painting. Replacing subscriptions on
+            // every render would drop the active listeners before that phase.
+            let observer = window.use_keyed_state(
+                (gpui::ElementId::from(self.id.clone()), "focus-observation"),
+                cx,
+                |window, cx| {
+                    let handler =
+                        std::rc::Rc::new(std::cell::RefCell::new(None::<NyaToggleHandler>));
+                    let on_focus = handler.clone();
+                    let on_blur = handler.clone();
+                    let subscriptions = vec![
+                        window.on_focus_in(&focus, cx, move |window, cx| {
+                            if let Some(handler) = on_focus.borrow().as_ref() {
+                                handler(&true, window, cx);
+                            }
+                        }),
+                        window.on_focus_out(&focus, cx, move |_, window, cx| {
+                            if let Some(handler) = on_blur.borrow().as_ref() {
+                                handler(&false, window, cx);
+                            }
+                        }),
+                    ];
+                    CheckboxFocusObserver {
+                        handler,
+                        _subscriptions: subscriptions,
+                    }
+                },
+            );
+            observer.read(cx).handler.replace(Some(handler));
+        }
         let focused = focus.is_focused(window);
         let indicator =
             gpui_base::CheckboxIndicator::new()
@@ -275,7 +329,7 @@ impl RenderOnce for NyaCheckbox {
                 }
                 _ => label.clone(),
             };
-            checkbox = checkbox.accessibility_label(accessible);
+            checkbox = checkbox.accessibility_label(self.accessibility_label.unwrap_or(accessible));
             checkbox = if self.truncate_label {
                 checkbox.child(
                     gpui::div()
@@ -826,7 +880,9 @@ impl Render for NyaSelectState {
         self.sync_component(window, cx);
         Select::new(&state)
             .with_size(form_control_size())
-            .h(form_control_height())
+            .h(px(
+                crate::sizing::window_ui_metrics(window, cx).form_control_height()
+            ))
             .bg(input_surface_color(cx))
             .placeholder(self.placeholder.clone())
             .when_some(self.search_placeholder.clone(), |this, placeholder| {
@@ -838,6 +894,7 @@ impl Render for NyaSelectState {
 
 #[derive(IntoElement)]
 pub struct NyaSelect {
+    metrics: Option<UiMetrics>,
     state: Entity<NyaSelectState>,
     appearance: bool,
     placeholder_content: Option<AnyElement>,
@@ -848,6 +905,7 @@ impl NyaSelect {
     pub fn new(state: &Entity<NyaSelectState>) -> Self {
         Self {
             state: state.clone(),
+            metrics: None,
             appearance: true,
             placeholder_content: None,
             on_open: None,
@@ -856,6 +914,11 @@ impl NyaSelect {
 
     pub fn appearance(mut self, appearance: bool) -> Self {
         self.appearance = appearance;
+        self
+    }
+
+    pub fn metrics(mut self, metrics: UiMetrics) -> Self {
+        self.metrics = Some(metrics);
         self
     }
 
@@ -874,11 +937,13 @@ impl NyaSelect {
 impl RenderOnce for NyaSelect {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let Self {
+            metrics,
             state,
             appearance,
             placeholder_content,
             on_open,
         } = self;
+        let metrics = metrics.unwrap_or_else(|| crate::sizing::window_ui_metrics(window, cx));
         let (state, placeholder, search_placeholder, disabled) = state.update(cx, |state, cx| {
             let component = state.ensure_component(window, cx);
             state.sync_component(window, cx);
@@ -892,7 +957,7 @@ impl RenderOnce for NyaSelect {
         let input_surface = input_surface_color(cx);
         let select = Select::new(&state)
             .with_size(form_control_size())
-            .h(form_control_height())
+            .h(px(metrics.form_control_height()))
             .appearance(appearance)
             .when(appearance, |this| this.bg(input_surface))
             .placeholder(if placeholder_content.is_some() {
@@ -953,6 +1018,7 @@ mod tests {
     use gpui_kit::component::select::SelectItem as _;
 
     struct MixedCheckboxFixture {
+        focus_events: Vec<bool>,
         checked: bool,
         mixed: bool,
     }
@@ -973,6 +1039,10 @@ mod tests {
                         .label("All")
                         .checked(self.checked)
                         .indeterminate(self.mixed)
+                        .on_focus_change(cx.listener(|this, focused, _, cx| {
+                            this.focus_events.push(*focused);
+                            cx.notify();
+                        }))
                         .on_click(cx.listener(|this, checked: &bool, _, cx| {
                             this.checked = *checked;
                             this.mixed = false;
@@ -988,11 +1058,13 @@ mod tests {
         use gpui::{point, px};
         cx.update(gpui_kit::init);
         let (checkbox, visual) = cx.add_window_view(|_, _| MixedCheckboxFixture {
+            focus_events: Vec::new(),
             checked: false,
             mixed: true,
         });
         visual.run_until_parked();
         visual.update(|window, cx| {
+            window.activate_window();
             _ = window.draw(cx);
         });
         visual.update(|window, cx| {
@@ -1017,6 +1089,17 @@ mod tests {
         visual.simulate_event(gpui::KeyUpEvent { keystroke: key });
         visual.run_until_parked();
         checkbox.read_with(visual, |checkbox, _| assert!(!checkbox.checked));
+        checkbox.read_with(visual, |checkbox, _| {
+            assert_eq!(checkbox.focus_events, [true])
+        });
+        visual.update(|window, cx| {
+            window.blur(cx);
+            _ = window.draw(cx);
+        });
+        visual.run_until_parked();
+        checkbox.read_with(visual, |checkbox, _| {
+            assert_eq!(checkbox.focus_events, [true, false])
+        });
     }
 
     #[gpui::test]

@@ -47,6 +47,7 @@ pub type NyaCodeBlockPresenter = Arc<
 #[derive(Clone)]
 pub struct NyaTextState {
     inner: Entity<TextViewState>,
+    navigation: crate::markdown::navigation::NavigationState,
     format: NyaTextFormat,
     requested_document: Rc<RefCell<String>>,
     presentation: Rc<RefCell<Option<retention::TextPresentation>>>,
@@ -71,6 +72,7 @@ impl NyaTextState {
         });
         Self {
             inner,
+            navigation: Default::default(),
             format,
             requested_document: Rc::new(RefCell::new(document)),
             presentation: Rc::default(),
@@ -83,6 +85,33 @@ impl NyaTextState {
             retained_selection: Rc::default(),
             applied_selection: Rc::default(),
         }
+    }
+
+    /// Enable source metadata on the existing background Markdown parser.
+    pub fn enable_markdown_navigation(&self, cx: &mut App) {
+        if self.format == NyaTextFormat::Markdown && !self.navigation.enabled.replace(true) {
+            self.inner
+                .update(cx, |state, cx| state.set_source_tracking(true, cx));
+        }
+    }
+
+    /// Return metadata only when its parse exactly matches the requested source.
+    pub fn markdown_syntax(
+        &self,
+        cx: &App,
+    ) -> Option<crate::markdown::navigation::NyaMarkdownSyntax> {
+        let snapshot = self.inner.read(cx).source_snapshot()?;
+        if snapshot.source() != self.requested_document.borrow().as_str() {
+            return None;
+        }
+        Some(self.navigation.syntax(&snapshot))
+    }
+
+    pub(crate) fn navigation_state(&self) -> crate::markdown::navigation::NavigationState {
+        self.navigation.clone()
+    }
+    pub(crate) fn requested_markdown_source(&self) -> Rc<RefCell<String>> {
+        self.requested_document.clone()
     }
 
     /// Compares with the requested source, even while parsing is in flight.
@@ -119,21 +148,32 @@ impl NyaTextState {
         });
     }
 
+    /// Whether the last line-limited layout overflowed its visual line budget.
+    /// Query while a line limit is active; unlimited views retain the last measurement.
+    pub fn is_clamped(&self, cx: &App) -> bool {
+        self.inner.read(cx).is_clamped()
+    }
+
     /// Parsing may finish asynchronously. Selection and color changes must not
-    /// invalidate measured list rows, so observe only committed documents.
+    /// invalidate measured list rows; only documents and clamp transitions do.
     pub fn observe_layout<V: 'static>(
         &self,
         cx: &mut Context<V>,
         mut callback: impl FnMut(&mut V, &mut Context<V>) + 'static,
     ) -> Subscription {
         let mut document = self.inner.read(cx).rendered_text();
+        let mut clamped = self.inner.read(cx).is_clamped();
         let requested = self.requested_document.clone();
         cx.observe(&self.inner, move |owner, state, cx| {
             let next = state.read(cx).rendered_text();
-            if document != next
-                && (next.source() == *requested.borrow() || !next.source().is_empty())
-            {
+            let next_clamped = state.read(cx).is_clamped();
+            let document_changed = document != next
+                && (next.source() == *requested.borrow() || !next.source().is_empty());
+            if document_changed {
                 document = next;
+            }
+            if document_changed || clamped != next_clamped {
+                clamped = next_clamped;
                 callback(owner, cx);
             }
         })
@@ -208,6 +248,8 @@ impl NyaTextState {
         let copy_valid = self.copy_valid.clone();
         let gesture_state = self.clone();
         let outside_state = self.clone();
+        let clamp_state = self.inner.clone();
+        let previous_clamp = clamp_state.read(cx).is_clamped();
         div()
             .min_w_0()
             .w_full()
@@ -226,6 +268,17 @@ impl NyaTextState {
                 }
             })
             .child(view)
+            .on_prepaint(move |_, _, cx| {
+                if clamp_state.read(cx).is_clamped() != previous_clamp {
+                    // TextView measures the clamp during prepaint, when GPUI
+                    // suppresses synchronous view notifications. Deliver the
+                    // transition after drawing so list owners can remeasure.
+                    let state = clamp_state.downgrade();
+                    cx.defer(move |cx| {
+                        let _ = state.update(cx, |_, cx| cx.notify());
+                    });
+                }
+            })
     }
 
     fn full_text(&self, cx: &App) -> String {
@@ -277,6 +330,13 @@ impl NyaTextState {
             .selectable(true)
             .selection_format(SelectionFormat::Plain)
             .shared_code_block_highlighter(self.code_highlighter.borrow().highlighter.clone());
+        let view = if self.navigation.enabled.get() {
+            view.markdown_extensions(
+                gpui_base::text::MarkdownExtensions::default().source_tracking(true),
+            )
+        } else {
+            view
+        };
         let view = self.image_policy.get().apply(view);
         let view = match self.code_block_presenter.borrow().clone() {
             Some(presenter) => {
@@ -395,6 +455,21 @@ impl NyaTextStyle {
         let mut style = Self::document_preview(palette);
         style.0 = style
             .0
+            .with_paragraph_gap(rems(0.5))
+            .with_heading(|level| {
+                let size = match level {
+                    1 => 24.,
+                    2 => 20.,
+                    3 => 17.,
+                    4 => 16.,
+                    5 => 15.,
+                    _ => 14.,
+                };
+                StyleRefinement::default()
+                    .text_size(px(size))
+                    .line_height(px(size + 8.))
+                    .font_weight(gpui::FontWeight(600.))
+            })
             .with_code_background(rgb(palette.surface).into())
             .with_code_block(
                 StyleRefinement::default()

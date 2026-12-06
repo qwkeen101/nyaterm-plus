@@ -12,9 +12,55 @@ use nyaterm_core::{
     merge_model_discoveries, now_rfc3339,
 };
 
-use crate::models::{AiActionEditorField, AiActionListKind};
+use crate::features::ai::action_editor::AiActionEditorState;
+use crate::models::{AiActionEditorField, AiActionListKind, AiInputField};
 
-use super::{AiFeatureState, AiFullAccessSetting, AiSettingsMutation, AiSettingsState};
+use super::AiFeatureState;
+use super::providers::ProviderSettingsView;
+
+/// Provider settings, model catalog editing and credential drafts.
+pub(super) struct AiSettingsState {
+    pub(super) agent_editor: crate::features::ai::agent_settings::AgentSettingsEditor,
+    pub(super) providers: ProviderSettingsView,
+    pub(super) config: AiSettings,
+    pub(super) model_draft: String,
+    pub(super) base_url_draft: String,
+    pub(super) secret_draft: nyaterm_core::SecretString,
+    pub(super) manual_model_drafts: HashMap<String, String>,
+    pub(super) manual_model_focus: FocusHandle,
+    pub(super) manual_model_edit_group: Option<String>,
+    /// Per-credential API-key drafts; empty means keep the stored secret.
+    pub(super) credential_secret_drafts: HashMap<String, String>,
+    /// Secret drafts scoped to the credential and header identities.
+    pub(super) credential_header_secret_drafts:
+        HashMap<(String, String), nyaterm_core::SecretString>,
+    pub(super) action_editor: AiActionEditorState,
+    pub(super) persistence_generation: u64,
+    pub(super) persistence_in_flight: Option<u64>,
+    pub(super) persistence_pending: Option<AiSettings>,
+    pub(super) persistence_dirty: bool,
+    pub(super) pending_full_access: Option<AiFullAccessSetting>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::features) enum AiFullAccessSetting {
+    ExternalAgent,
+    Codex,
+    ClaudeCode,
+    McpHost,
+}
+
+pub(in crate::features) struct AiSettingsPersistenceCompletion {
+    pub(in crate::features) apply_result: bool,
+    pub(in crate::features) report_result: bool,
+    pub(in crate::features) next: Option<(u64, AiSettings)>,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::features) enum AiSettingsMutation {
+    Ignored,
+    Notify,
+    Persist,
+}
 
 /// Split `ai.credential.{id}.header.{header_id}.{name|value}` input ids into
 /// `(credential_id, "{header_id}.{name|value}")`.
@@ -254,6 +300,12 @@ impl AiFeatureState {
         self.settings.config.external_mcp.http_port = port;
         self.settings.config.external_mcp.http_allowed_origins = origins;
     }
+    pub(in crate::features) fn set_settings_mcp_http_fixed_token(
+        &mut self,
+        token: Option<nyaterm_core::SecretString>,
+    ) {
+        self.settings.config.external_mcp.http_fixed_token = token;
+    }
     pub(in crate::features) fn set_settings_mcp_scope(&mut self, scope: ExternalMcpSessionScope) {
         self.settings.config.external_mcp.session_scope = scope;
     }
@@ -270,6 +322,11 @@ impl AiFeatureState {
         mode: McpTerminalExecutionMode,
     ) {
         self.settings.config.external_mcp.terminal_execution_mode = mode;
+    }
+
+    pub(in crate::features) fn toggle_settings_mcp_system_notification(&mut self) {
+        self.settings.config.external_mcp.system_notification =
+            !self.settings.config.external_mcp.system_notification;
     }
 
     pub(in crate::features) fn settings_enabled(&self) -> bool {
@@ -489,6 +546,7 @@ impl AiFeatureState {
             self.cancel_external_profile_runs(&id);
         }
         self.settings.agent_editor.clear();
+        self.settings.action_editor = Default::default();
         self.settings.config = config;
         if clear_secret_draft {
             self.settings.credential_secret_drafts.clear();
@@ -510,6 +568,7 @@ impl AiFeatureState {
         self.settings.credential_header_secret_drafts.clear();
         self.cancel_removed_provider_runs(&config);
         self.settings.agent_editor.clear();
+        self.settings.action_editor = Default::default();
         self.settings.config = config;
         self.settings.model_draft = model;
         self.settings.base_url_draft = base_url;
@@ -522,7 +581,7 @@ impl AiFeatureState {
         self.agent_management.invalidate();
         self.provider_view_mut().revealed_id = None;
         self.provider_view_mut().revealed_header_id = None;
-        self.settings.action_edit = None;
+        self.settings.action_editor = Default::default();
         self.settings.manual_model_edit_group = None;
     }
 
@@ -654,9 +713,9 @@ impl AiFeatureState {
         &mut self,
         generation: u64,
         succeeded: bool,
-    ) -> super::AiSettingsPersistenceCompletion {
+    ) -> AiSettingsPersistenceCompletion {
         if self.settings.persistence_in_flight != Some(generation) {
-            return super::AiSettingsPersistenceCompletion {
+            return AiSettingsPersistenceCompletion {
                 apply_result: false,
                 report_result: false,
                 next: None,
@@ -673,7 +732,7 @@ impl AiFeatureState {
         if apply_result {
             self.settings.persistence_dirty = false;
         }
-        super::AiSettingsPersistenceCompletion {
+        AiSettingsPersistenceCompletion {
             apply_result,
             report_result,
             next,
@@ -1283,6 +1342,20 @@ impl AiFeatureState {
             .unwrap_or_default()
     }
 
+    pub(in crate::features) fn action_editor(&self) -> &AiActionEditorState {
+        &self.settings.action_editor
+    }
+
+    pub(in crate::features) fn toggle_settings_action_editor(
+        &mut self,
+        kind: AiActionListKind,
+        id: &str,
+    ) {
+        if self.settings.action(kind, id).is_some() {
+            self.settings.action_editor.toggle(kind, id);
+        }
+    }
+
     pub(in crate::features) fn toggle_settings_action_enabled(
         &mut self,
         kind: AiActionListKind,
@@ -1303,7 +1376,7 @@ impl AiFeatureState {
             prompt: String::new(),
             enabled: true,
         });
-        self.settings.action_edit = Some((kind, id, AiActionEditorField::Name));
+        self.settings.action_editor.expand(kind, id);
         self.panel.status = "AI action added".to_string();
     }
 
@@ -1315,14 +1388,7 @@ impl AiFeatureState {
         self.settings
             .actions_mut(kind)
             .retain(|action| action.id != action_id);
-        if self
-            .settings
-            .action_edit
-            .as_ref()
-            .is_some_and(|(edit_kind, id, _)| *edit_kind == kind && id == action_id)
-        {
-            self.settings.action_edit = None;
-        }
+        self.settings.action_editor.remove(kind, action_id);
         self.panel.status = "AI action removed".to_string();
     }
 
@@ -1340,7 +1406,6 @@ impl AiFeatureState {
             AiActionEditorField::Name => action.name = text,
             AiActionEditorField::Prompt => action.prompt = text,
         }
-        self.settings.action_edit = Some((kind, action_id.to_string(), field));
         true
     }
 
@@ -1382,7 +1447,6 @@ impl AiFeatureState {
 }
 
 impl AiSettingsState {
-    #[cfg(test)]
     fn actions(&self, kind: AiActionListKind) -> &[AiCustomActionConfig] {
         match kind {
             AiActionListKind::Terminal => &self.config.terminal_ai_actions,
@@ -1397,7 +1461,6 @@ impl AiSettingsState {
         }
     }
 
-    #[cfg(test)]
     fn action(&self, kind: AiActionListKind, action_id: &str) -> Option<&AiCustomActionConfig> {
         self.actions(kind)
             .iter()
@@ -1412,5 +1475,56 @@ impl AiSettingsState {
         self.actions_mut(kind)
             .iter_mut()
             .find(|action| action.id == action_id)
+    }
+}
+
+fn non_empty(value: String) -> Option<String> {
+    (!value.trim().is_empty()).then(|| value.trim().to_string())
+}
+impl AiFeatureState {
+    pub(in crate::features) fn apply_settings_input(&mut self, field: AiInputField, text: String) {
+        if matches!(
+            field,
+            AiInputField::CodexExecutable
+                | AiInputField::CodexConfigDirectory
+                | AiInputField::ClaudeExecutable
+                | AiInputField::ClaudeConfigDirectory
+        ) {
+            self.agent_management.invalidate();
+        }
+        self.panel.focused_field = field;
+        match field {
+            AiInputField::Model => self.settings.model_draft = text,
+            AiInputField::BaseUrl => self.settings.base_url_draft = text,
+            AiInputField::ApiKey => self.settings.secret_draft = text.into(),
+            AiInputField::RequestUserAgent => self.settings.config.request_user_agent = text,
+            AiInputField::ProxyHost => self.settings.config.proxy.host = text,
+            AiInputField::ProxyPort => self.settings.config.proxy.port = text.parse().unwrap_or(0),
+            AiInputField::ProxyUsername => self.settings.config.proxy.username = non_empty(text),
+            AiInputField::ProxyPassword => self.settings.config.proxy.password = Some(text.into()),
+            AiInputField::ProxyBypass => self.settings.config.proxy.no_proxy = text,
+            AiInputField::CodexExecutable => {
+                self.settings.config.codex.executable_path = non_empty(text)
+            }
+            AiInputField::CodexDefaultModel => {
+                self.settings.config.codex.default_model = non_empty(text)
+            }
+            AiInputField::CodexConfigDirectory => {
+                self.settings.config.codex.config_directory = non_empty(text)
+            }
+            AiInputField::ClaudeExecutable => {
+                self.settings.config.claude_code.executable_path = non_empty(text)
+            }
+            AiInputField::ClaudeDefaultModel => {
+                self.settings.config.claude_code.default_model = non_empty(text)
+            }
+            AiInputField::ClaudeConfigDirectory => {
+                self.settings.config.claude_code.config_directory = non_empty(text)
+            }
+            AiInputField::AgentCustomInstructions => {
+                self.settings.config.agent_custom_instructions = text
+            }
+        }
+        self.panel.status = "AI settings edited".to_string();
     }
 }

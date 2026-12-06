@@ -114,6 +114,7 @@ fn ai_scope_excludes_keys_headers_permissions_paths_and_discovery() {
     ai["models"] = json!([{"id":"model","name":"a-model","credential_id":"custom","last_seen_at":"private-runtime-fixture","supported_reasoning_efforts":["high"]}]);
     ai["codex"] = json!({"binary_path":"private-path-fixture"});
     ai["agent_command_execution_mode"] = json!("auto");
+    ai["agent_custom_instructions"] = json!("local-instruction-fixture");
     let entities = BTreeMap::from([("settings".into(), json!({"ai":ai}).to_string())]);
     let scope = SyncScope {
         ai: true,
@@ -133,6 +134,7 @@ fn ai_scope_excludes_keys_headers_permissions_paths_and_discovery() {
         "private-runtime-fixture",
         "private-path-fixture",
         "agent_command_execution_mode",
+        "local-instruction-fixture",
         "supported_reasoning_efforts",
     ] {
         assert!(!decoded.contains(excluded));
@@ -703,4 +705,45 @@ fn mcp_client_preferences_stay_local_in_sync_projection() {
         project_entities(&baseline, &scope).unwrap().values,
         project_entities(&local, &scope).unwrap().values
     );
+}
+
+#[test]
+fn browser_definition_is_projected_without_local_trust_or_secrets() {
+    let entities = BTreeMap::from([(
+        "sessions".to_string(),
+        json!({
+            "connections": [
+                {"id": "ssh-1", "type": "ssh", "name": "shell", "host": "a.example"},
+                {"id": "web-1", "type": "browser", "name": "console", "url": "https://10.11.8.60/", "allow_invalid_certificates": true, "auth": {"mode":"password", "password":"fixture-secret"}}
+            ]
+        })
+        .to_string(),
+    )]);
+    let projection = project_entities(&entities, &crate::sync_schema::FIXED_CLOUD_SYNC_SCOPE)
+        .expect("projection");
+    // The rest of the collection still syncs, and the category is still
+    // complete: dropping the category would make peers stop deleting
+    // connections that really were removed.
+    assert!(projection.complete.contains("connection"));
+    assert!(
+        projection.values.keys().any(|key| key.contains("ssh-1")),
+        "an ordinary connection is still uploaded"
+    );
+    assert!(
+        projection.values.keys().any(|key| key.contains("web-1")),
+        "the browser definition is portable"
+    );
+}
+
+#[test]
+fn browser_projection_preserves_local_trust_and_unknown_fields_when_applied() {
+    let original = serde_json::json!({"id":"web", "type":"browser", "url":"https://device.test/", "allow_invalid_certificates":true, "future":{"keep":true}, "auth":{"mode":"password", "password":"fixture-secret"}});
+    let projected = crate::sync_schema::project_record("connection", &original).unwrap();
+    let wire = projected.to_string();
+    assert!(!wire.contains("fixture-secret"));
+    assert!(!wire.contains("allow_invalid_certificates"));
+    let applied = crate::sync_schema::apply_record("connection", &original, &projected).unwrap();
+    assert_eq!(applied["allow_invalid_certificates"], true);
+    assert_eq!(applied["future"], original["future"]);
+    assert_eq!(applied["auth"]["password"], "fixture-secret");
 }

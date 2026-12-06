@@ -1,25 +1,31 @@
-use super::{settings_form_row, settings_form_section, settings_switch_with_enabled};
+use super::settings_switch_with_enabled;
+use crate::features::pages::settings::global_search::item as settings_search_item;
 use crate::features::pages::settings::panel::SettingsPanel;
-use gpui::{AnyElement, Context, IntoElement, SharedString, div, prelude::*};
+use crate::features::pages::settings::settings_preference_toggle_row;
+use crate::features::pages::settings::{settings_preference_rows, settings_preference_section};
+use gpui::{AnyElement, Context, IntoElement, SharedString, prelude::*};
 use nyaterm_core::sync_schema::selection::CloudSyncCategory;
 use rust_i18n::t;
 
-pub(super) fn label(category: CloudSyncCategory) -> SharedString {
+fn label_key(category: CloudSyncCategory) -> &'static str {
     match category {
-        CloudSyncCategory::Connections => t!("settings.syncCategoryConnections"),
-        CloudSyncCategory::Proxies => t!("settings.syncCategoryProxies"),
-        CloudSyncCategory::Tunnels => t!("settings.syncCategoryTunnels"),
-        CloudSyncCategory::Commands => t!("settings.syncCategoryCommands"),
-        CloudSyncCategory::Notes => t!("settings.syncCategoryNotes"),
-        CloudSyncCategory::Themes => t!("settings.syncCategoryThemes"),
-        CloudSyncCategory::Credentials => t!("settings.syncCategoryCredentials"),
-        CloudSyncCategory::SshKeys => t!("settings.syncCategorySshKeys"),
-        CloudSyncCategory::Totp => t!("settings.syncCategoryTotp"),
-        CloudSyncCategory::AiConfiguration => t!("settings.syncCategoryAiConfiguration"),
-        CloudSyncCategory::AiSecrets => t!("settings.syncCategoryAiSecrets"),
-        CloudSyncCategory::Keybindings => t!("settings.syncCategoryKeybindings"),
+        CloudSyncCategory::Connections => "settings.syncCategoryConnections",
+        CloudSyncCategory::Proxies => "settings.syncCategoryProxies",
+        CloudSyncCategory::Tunnels => "settings.syncCategoryTunnels",
+        CloudSyncCategory::Commands => "settings.syncCategoryCommands",
+        CloudSyncCategory::Notes => "settings.syncCategoryNotes",
+        CloudSyncCategory::Themes => "settings.syncCategoryThemes",
+        CloudSyncCategory::Credentials => "settings.syncCategoryCredentials",
+        CloudSyncCategory::SshKeys => "settings.syncCategorySshKeys",
+        CloudSyncCategory::Totp => "settings.syncCategoryTotp",
+        CloudSyncCategory::AiConfiguration => "settings.syncCategoryAiConfiguration",
+        CloudSyncCategory::AiSecrets => "settings.syncCategoryAiSecrets",
+        CloudSyncCategory::Keybindings => "settings.syncCategoryKeybindings",
     }
-    .into()
+}
+
+pub(super) fn label(category: CloudSyncCategory) -> SharedString {
+    t!(label_key(category)).into()
 }
 
 impl SettingsPanel {
@@ -29,28 +35,41 @@ impl SettingsPanel {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let palette = self.theme_palette();
-        let mut rows = div().flex().flex_col().gap_3();
+        let mut rows = settings_preference_rows(palette);
         for category in CloudSyncCategory::ALL {
-            rows = rows.child(settings_form_row(
-                palette,
-                label(category),
-                None,
-                settings_switch_with_enabled(
+            rows = rows.child(settings_search_item(
+                label_key(category),
+                settings_preference_toggle_row(
                     palette,
-                    format!("sync-category-{}", category.key()),
-                    self.cloud_sync.settings().selection.enabled(category),
-                    enabled,
-                    cx.listener(move |this, _, _, cx| {
-                        this.with_app(cx, |app, cx| app.toggle_cloud_sync_category(category, cx));
-                    }),
-                ),
+                    self.content_width,
+                    label(category),
+                    None,
+                    settings_switch_with_enabled(
+                        palette,
+                        format!("sync-category-{}", category.key()),
+                        self.cloud_sync.settings().selection.enabled(category),
+                        enabled,
+                        cx.listener(move |this, _, _, cx| {
+                            this.with_app(cx, |app, cx| {
+                                app.toggle_cloud_sync_category(category, cx)
+                            });
+                        }),
+                    ),
+                )
+                .into_any_element(),
+                cx,
             ));
         }
-        settings_form_section(
-            palette,
-            Some(t!("settings.syncSelectionTitle")),
-            Some(t!("settings.syncSelectionDescription")),
-            rows,
+        settings_search_item(
+            "settings.syncSelectionTitle",
+            settings_preference_section(
+                palette,
+                Some(t!("settings.syncSelectionTitle")),
+                Some(t!("settings.syncSelectionDescription")),
+                rows,
+            )
+            .into_any_element(),
+            cx,
         )
         .into_any_element()
     }

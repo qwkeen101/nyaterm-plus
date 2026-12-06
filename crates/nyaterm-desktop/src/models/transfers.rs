@@ -1,6 +1,5 @@
-use gpui::{Pixels, ScrollHandle, UniformListScrollHandle, px};
+use gpui::{ScrollHandle, UniformListScrollHandle};
 use nyaterm_core::transfer_speed::TransferSpeed;
-use nyaterm_files::file_browser::listing::FileBrowserSortColumn;
 use nyaterm_files::remote_file::{RemoteTextGeneration, RemoteTextWriteResult};
 use nyaterm_files::sftp::{
     SftpFileEntry, SftpFileProperties, SftpRemoteTextFile, SftpTransferControl,
@@ -316,7 +315,16 @@ impl TransferJobState {
 
     pub(crate) fn is_visible_for_session(&self, session_id: Option<&str>) -> bool {
         self.is_user_transfer()
-            && session_id.is_none_or(|session_id| self.session_id.as_deref() == Some(session_id))
+            && session_id.is_none_or(|session_id| {
+                // Both endpoints share the same job, progress and controls. Keep
+                // session_id as the source owner for execution and event routing.
+                self.session_id.as_deref() == Some(session_id)
+                    || matches!(
+                        &self.kind,
+                        TransferJobKind::SendTo { target_session_id, .. }
+                            if target_session_id == session_id
+                    )
+            })
     }
 }
 
@@ -452,8 +460,8 @@ mod transfer_job_state_tests {
     }
 
     #[test]
-    fn send_to_jobs_are_visible_user_transfers_scoped_to_the_source_session() {
-        let send = job(
+    fn send_to_jobs_remain_visible_at_both_endpoints_throughout_their_lifecycle() {
+        let mut send = job(
             TransferJobKind::SendTo {
                 source_path: "/remote/file.txt".to_string(),
                 target_session_id: "session-b".to_string(),
@@ -464,14 +472,42 @@ mod transfer_job_state_tests {
         );
 
         assert!(send.is_user_transfer());
-        assert!(send.is_visible_for_session(None));
-        // Scoped to the source session's queue, not the target session.
-        assert!(send.is_visible_for_session(Some("session-a")));
-        assert!(!send.is_visible_for_session(Some("session-b")));
+        for status in [
+            TransferJobStatus::Queued,
+            TransferJobStatus::Running,
+            TransferJobStatus::Paused,
+            TransferJobStatus::Cancelling,
+            TransferJobStatus::Cancelled,
+            TransferJobStatus::Completed,
+            TransferJobStatus::Failed,
+        ] {
+            send.status = status;
+            assert!(send.is_visible_for_session(None));
+            assert!(send.is_visible_for_session(Some("session-a")));
+            assert!(send.is_visible_for_session(Some("session-b")));
+            assert!(!send.is_visible_for_session(Some("session-c")));
+        }
         assert_eq!(
             TransferJobState::display_name_for_kind(&send.kind),
             "file.txt"
         );
+    }
+
+    #[test]
+    fn send_to_jobs_without_a_source_session_are_visible_at_the_target() {
+        let send = job(
+            TransferJobKind::SendTo {
+                source_path: "/local/file.txt".to_string(),
+                target_session_id: "session-b".to_string(),
+                target_path: "/srv/file.txt".to_string(),
+                target_parent_path: "/srv".to_string(),
+            },
+            None,
+        );
+
+        assert!(send.is_visible_for_session(None));
+        assert!(send.is_visible_for_session(Some("session-b")));
+        assert!(!send.is_visible_for_session(Some("session-c")));
     }
 
     #[test]
@@ -719,65 +755,4 @@ pub(crate) struct TransferBrowserNavigationSnapshot {
     pub(crate) horizontal_scroll: ScrollHandle,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct TransferBrowserColumnWidths {
-    pub(crate) name: Pixels,
-    pub(crate) modified: Pixels,
-    pub(crate) size: Pixels,
-    pub(crate) permissions: Pixels,
-    pub(crate) owner: Pixels,
-    pub(crate) group: Pixels,
-}
-
-impl Default for TransferBrowserColumnWidths {
-    fn default() -> Self {
-        Self {
-            name: px(220.),
-            modified: px(128.),
-            size: px(80.),
-            permissions: px(112.),
-            owner: px(96.),
-            group: px(96.),
-        }
-    }
-}
-
-impl TransferBrowserColumnWidths {
-    pub(crate) fn get(self, column: FileBrowserSortColumn) -> Pixels {
-        match column {
-            FileBrowserSortColumn::Name => self.name,
-            FileBrowserSortColumn::Modified => self.modified,
-            FileBrowserSortColumn::Size => self.size,
-            FileBrowserSortColumn::Permissions => self.permissions,
-            FileBrowserSortColumn::Owner => self.owner,
-            FileBrowserSortColumn::Group => self.group,
-        }
-    }
-
-    pub(crate) fn set(&mut self, column: FileBrowserSortColumn, width: Pixels) {
-        let width = if width < Self::min_width(column) {
-            Self::min_width(column)
-        } else {
-            width
-        };
-        match column {
-            FileBrowserSortColumn::Name => self.name = width,
-            FileBrowserSortColumn::Modified => self.modified = width,
-            FileBrowserSortColumn::Size => self.size = width,
-            FileBrowserSortColumn::Permissions => self.permissions = width,
-            FileBrowserSortColumn::Owner => self.owner = width,
-            FileBrowserSortColumn::Group => self.group = width,
-        }
-    }
-
-    pub(crate) fn min_width(column: FileBrowserSortColumn) -> Pixels {
-        match column {
-            FileBrowserSortColumn::Name => px(140.),
-            FileBrowserSortColumn::Modified => px(112.),
-            FileBrowserSortColumn::Size => px(72.),
-            FileBrowserSortColumn::Permissions => px(92.),
-            FileBrowserSortColumn::Owner => px(76.),
-            FileBrowserSortColumn::Group => px(76.),
-        }
-    }
-}
+pub(crate) use nyaterm_file_browser_gpui::transfer_view::models::TransferBrowserColumnWidths;

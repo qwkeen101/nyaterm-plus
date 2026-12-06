@@ -664,7 +664,7 @@ mod tests {
                 state.shell.settings_active_tab(),
                 crate::models::SettingsTab::Security
             );
-            assert!(state.shell.has_settings_draft());
+            assert!(state.settings.has_settings_draft());
             assert_eq!(
                 state.cloud_sync.status(),
                 rust_i18n::t!("settings.syncMasterPasswordRequired")
@@ -684,6 +684,7 @@ mod tests {
     fn local_backup_restore_requires_confirmation_before_password() {
         let test_dir = TestConfigDir::new("nyaterm-backup-restore-confirm");
         let mut cx = TestAppContext::single();
+        cx.update(|cx| cx.set_reduce_motion(true));
         let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
         let app = test_app(&mut cx, test_dir.path());
         let host_app = app.clone();
@@ -717,7 +718,8 @@ mod tests {
             });
         });
         draw(cx);
-        cx.simulate_keystrokes("enter");
+        // Confirmation prompts initially focus Cancel; Tab selects Restore.
+        cx.simulate_keystrokes("tab enter");
         draw(cx);
         assert!(
             cx.debug_bounds("snapshot-password-dialog-content")

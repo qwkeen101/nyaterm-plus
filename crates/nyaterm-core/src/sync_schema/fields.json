@@ -32,6 +32,10 @@
   "ConnectionType": {
     "source": "models/connection.rs",
     "fields": {
+      "url": "portable:endpoint",
+      "open_mode": "portable:endpoint",
+      "allow_invalid_certificates": "local",
+      "auto_type": "local",
       "mosh": "portable:mosh",
       "et": "portable:et",
       "host": "portable:endpoint",
@@ -535,6 +539,7 @@
       "terminal_ai_actions": "split",
       "file_ai_actions": "split",
       "max_ai_file_size_bytes": "local",
+      "agent_custom_instructions": "local",
       "max_agent_steps": "local",
       "agent_step_timeout_ms": "local",
       "terminal_output_lines": "local",

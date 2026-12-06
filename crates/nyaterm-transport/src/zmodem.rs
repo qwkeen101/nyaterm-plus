@@ -40,10 +40,10 @@ impl ZmodemTransferOptions {
     pub fn reliable_transport() -> Self {
         Self {
             nonstop_receive: true,
-            // One MiB between ACK waits when the peer advertises nonstop I/O.
+            // Eight MiB between ACK waits when the peer advertises nonstop I/O.
             // Bounded peers retain their negotiated window; runtime turns and
             // the transport mailbox still bound memory and cancellation work.
-            streaming_window: 1024,
+            streaming_window: 8192,
             buffered_files: true,
         }
     }
@@ -72,6 +72,23 @@ const ZMODEM_HEADER_LEN: usize = 4;
 // for fragmented delivery, but neither may hide terminal text indefinitely.
 const ZMODEM_ASTERISK_IDLE_TIMEOUT: Duration = Duration::from_millis(50);
 const ZMODEM_HEADER_IDLE_TIMEOUT: Duration = Duration::from_secs(1);
+
+// Startup text is provisional until a header follows. Keep the longest variants
+// first so stripping a receive banner never leaves its leading `r` behind.
+const RECEIVE_BANNERS: &[&[u8]] = &[
+    b"rz waiting to receive.",
+    b"\x18z waiting to receive.",
+    b"z waiting to receive.",
+];
+const STARTUP_PREFIXES: &[&[u8]] = &[
+    b"rz waiting to receive.\r\n",
+    b"rz waiting to receive.\n",
+    b"\x18z waiting to receive.\r\n",
+    b"\x18z waiting to receive.\n",
+    b"z waiting to receive.\r\n",
+    b"z waiting to receive.\n",
+    b"rz\r\n",
+];
 
 /// Five consecutive CAN (0x18) bytes abort a ZMODEM session.
 const CANCEL_SEQ_LEN: usize = 5;
@@ -188,6 +205,16 @@ impl ZmodemDetector {
             || data.ends_with(&[ZPAD])
             || data.ends_with(&[ZPAD, ZPAD])
             || data.ends_with(&[ZPAD, ZPAD, ZDLE])
+            || startup_text_prefix_start(data, data.len()).is_some()
+    }
+
+    /// Keep line boundaries accurate when the caller takes the ordinary-output
+    /// fast path instead of feeding the detector.
+    pub fn note_passthrough(&mut self, data: &[u8]) {
+        debug_assert!(self.is_idle());
+        if !data.is_empty() {
+            self.pending_starts_at_line_start = ends_at_line_start(data);
+        }
     }
 
     /// Feed raw bytes and return whether a ZMODEM header was found.
@@ -199,8 +226,8 @@ impl ZmodemDetector {
     ///
     /// `passthrough` contains bytes that can be shown in the terminal. Split
     /// header prefixes are retained internally until enough bytes arrive.
-    /// When an upload is detected, the "rz -y" shell echo is stripped from
-    /// passthrough so the user doesn't see the command.
+    /// Detection removes the receive banner and upload command echo, or the
+    /// receiver invocation sent by `sz`, from provisional startup text.
     pub fn feed(&mut self, data: &[u8]) -> ZmodemDetectResult {
         self.feed_at(data, Instant::now())
     }
@@ -215,8 +242,18 @@ impl ZmodemDetector {
             let mut passthrough = self.pending[..header_start].to_vec();
             let initial_bytes = self.pending[header_start..].to_vec();
             self.reset();
-            if direction == ZmodemDirection::Upload {
-                strip_rz_echo(&mut passthrough);
+            match direction {
+                ZmodemDirection::Upload => strip_rz_echo(&mut passthrough),
+                ZmodemDirection::Download => {
+                    // sz's receiver invocation is protocol startup text, not a
+                    // command typed at the remote shell prompt.
+                    for suffix in [b"rz\r\n".as_slice(), b"rz\r"] {
+                        if passthrough.ends_with(suffix) {
+                            passthrough.truncate(passthrough.len() - suffix.len());
+                            break;
+                        }
+                    }
+                }
             }
             return ZmodemDetectResult::Detected {
                 direction,
@@ -245,7 +282,11 @@ impl ZmodemDetector {
         let Some(updated_at) = self.pending_updated_at else {
             return Vec::new();
         };
-        let timeout = if suffix_contains_zdle(&self.pending) {
+        let startup_is_complete = self.pending.starts_with(b"rz\r")
+            || RECEIVE_BANNERS
+                .iter()
+                .any(|banner| self.pending.starts_with(banner));
+        let timeout = if suffix_contains_zdle(&self.pending) || startup_is_complete {
             ZMODEM_HEADER_IDLE_TIMEOUT
         } else {
             ZMODEM_ASTERISK_IDLE_TIMEOUT
@@ -319,43 +360,33 @@ fn retained_prefix_start(data: &[u8], data_starts_at_line_start: bool) -> usize 
             break;
         }
     }
-    // lrzsz writes its receive banner between the "rz" echo and the ZRINIT
-    // header. Withholding the banner (and its split prefixes) keeps its leading
-    // CAN byte and half-rendered text out of the terminal: detection drops it,
-    // and `flush_pending_if_idle` releases it when no header follows.
-    if let Some(banner_start) =
-        rz_receive_banner_prefix_start(data, keep_from, data_starts_at_line_start)
-    {
+    // Both sz's receiver invocation and rz's receive banner can be split
+    // before the header. Release them unchanged if no header follows.
+    if let Some(banner_start) = startup_text_prefix_start(data, keep_from) {
         keep_from = keep_from.min(banner_start);
     }
     keep_from
 }
 
-/// Byte offset of a trailing (possibly partial) lrzsz "waiting to receive"
-/// banner that ends exactly at `end`. A banner is only recognized at a line
-/// start, which is where the shell echo leaves the cursor before `rz` writes it.
-fn rz_receive_banner_prefix_start(
-    data: &[u8],
-    end: usize,
-    data_starts_at_line_start: bool,
-) -> Option<usize> {
+/// Byte offset of provisional startup text ending at `end`. Ordinary output
+/// can bypass this detector, so its remembered line boundary is not reliable.
+/// Only a following handshake authorizes removal; otherwise these short
+/// prefixes are released unchanged on mismatch or idle timeout.
+fn startup_text_prefix_start(data: &[u8], end: usize) -> Option<usize> {
     let prefix = data.get(..end)?;
-    for candidate in [
-        b"\x18z waiting to receive.\r\n".as_slice(),
-        b"\x18z waiting to receive.\n",
-        b"z waiting to receive.\r\n",
-        b"z waiting to receive.\n",
-    ] {
+    let mut earliest = None;
+    for candidate in STARTUP_PREFIXES {
         for len in (1..=prefix.len().min(candidate.len())).rev() {
             let start = prefix.len() - len;
-            if prefix[start..] == candidate[..len]
-                && is_line_start(data, start, data_starts_at_line_start)
-            {
-                return Some(start);
+            if prefix[start..] == candidate[..len] {
+                // A banner ending in the `r` of "receive" also matches the
+                // one-byte prefix of "rz". Retain the longest candidate.
+                earliest = Some(earliest.map_or(start, |current: usize| current.min(start)));
+                break;
             }
         }
     }
-    None
+    earliest
 }
 
 fn is_line_start(data: &[u8], start: usize, data_starts_at_line_start: bool) -> bool {
@@ -409,10 +440,7 @@ fn strip_rz_echo(data: &mut Vec<u8>) {
 
 /// Strip a trailing lrzsz receive banner, tolerating a trailing line ending.
 fn strip_rz_receive_banner(data: &mut Vec<u8>) {
-    for banner in [
-        b"\x18z waiting to receive.".as_slice(),
-        b"z waiting to receive.".as_slice(),
-    ] {
+    for &banner in RECEIVE_BANNERS {
         for tail in [
             b"\r\n".as_slice(),
             b"\n".as_slice(),
@@ -622,7 +650,7 @@ impl ZmodemTransfer {
             _ => return vec![],
         };
 
-        let receiver = match if self.options.nonstop_receive {
+        let mut receiver = match if self.options.nonstop_receive {
             zmodem2::Receiver::with_flow_control(0, true)
         } else {
             zmodem2::Receiver::new()
@@ -632,6 +660,15 @@ impl ZmodemTransfer {
                 return self.cancel_with_reason(format!("Failed to create ZMODEM receiver: {e}"));
             }
         };
+
+        // Downloads here are initiated by the remote sz's ZRQINIT. The
+        // library also queues an unsolicited ZRINIT on construction; sending
+        // both can make lrzsz repeat file offers (including empty files).
+        // Let each peer request, including retries, generate its own reply.
+        if let zmodem2::Action::WriteWire(bytes) = receiver.poll() {
+            let len = bytes.len();
+            receiver.wire_written(len);
+        }
 
         self.state = TransferState::Receiving {
             receiver,
@@ -714,14 +751,7 @@ impl ZmodemTransfer {
         self.consumed = 0;
         // Only inspect bytes actually consumed by this turn. A prompt following
         // ZFIN belongs to the terminal, and a budget yield may replay the suffix.
-        let mut count = self.cancel_count;
-        let cancel_end = data
-            .iter()
-            .position(|byte| {
-                count = if *byte == ZDLE { count + 1 } else { 0 };
-                count >= CANCEL_SEQ_LEN
-            })
-            .map(|index| index + 1);
+        let cancel_end = find_cancel_end(data, self.cancel_count);
         let limit = cancel_end.map_or(data.len(), |end| end.saturating_sub(CANCEL_SEQ_LEN));
         let actions = match &mut self.state {
             TransferState::WaitingForUser { buffered } => {
@@ -733,13 +763,19 @@ impl ZmodemTransfer {
             TransferState::Sending { .. } => self.feed_sender(&data[..limit]),
             TransferState::Done => vec![],
         };
-        for byte in &data[..self.consumed] {
-            self.cancel_count = if *byte == ZDLE {
-                self.cancel_count + 1
-            } else {
-                0
-            };
-        }
+        // Only the consumed suffix can continue a split cancel sequence.
+        // Rescanning the entire input here costs a second pass over every
+        // downloaded byte. No consumed prefix can contain five CAN bytes.
+        let trailing = data[..self.consumed]
+            .iter()
+            .rev()
+            .take_while(|byte| **byte == ZDLE)
+            .count();
+        self.cancel_count = if trailing == self.consumed {
+            self.cancel_count + trailing
+        } else {
+            trailing
+        };
         if let Some(end) = cancel_end
             && self.consumed == limit
             && !self.more
@@ -1405,6 +1441,20 @@ fn sanitize_filename(name: &str) -> String {
     }
 }
 
+/// Locate cancellation without walking ordinary payload bytes one at a time.
+fn find_cancel_end(data: &[u8], preceding: usize) -> Option<usize> {
+    if preceding > 0 {
+        let remaining = CANCEL_SEQ_LEN - preceding;
+        if data
+            .get(..remaining)
+            .is_some_and(|prefix| prefix.iter().all(|byte| *byte == ZDLE))
+        {
+            return Some(remaining);
+        }
+    }
+    memchr::memmem::find(data, &[ZDLE; CANCEL_SEQ_LEN]).map(|start| start + CANCEL_SEQ_LEN)
+}
+
 /// Build a 5×CAN + 5×BS abort/cancel sequence per ZMODEM spec.
 fn cancel_sequence() -> Vec<u8> {
     let mut seq = vec![ZDLE; CANCEL_SEQ_LEN];
@@ -1577,10 +1627,7 @@ mod tests {
 
     #[test]
     fn receive_banner_and_header_tolerate_every_fragment_boundary() {
-        for banner in [
-            b"\x18z waiting to receive.".as_slice(),
-            b"z waiting to receive.",
-        ] {
+        for &banner in super::RECEIVE_BANNERS {
             for newline in [b"".as_slice(), b"\r", b"\n", b"\r\n"] {
                 let mut bytes = banner.to_vec();
                 bytes.extend(newline);
@@ -1625,6 +1672,147 @@ mod tests {
                     [banner, newline].concat(),
                     "ordinary text must be released unchanged"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn startup_text_is_hidden_across_every_split_including_the_fast_path() {
+        for (startup, header, expected_direction) in [
+            (
+                b"rz\r".as_slice(),
+                b"**\x18B00".as_slice(),
+                ZmodemDirection::Download,
+            ),
+            (b"rz\r\n", b"**\x18B00", ZmodemDirection::Download),
+            (
+                b"rz waiting to receive.",
+                b"**\x18B01",
+                ZmodemDirection::Upload,
+            ),
+        ] {
+            let wire = [b"$ command\r\n", startup, header].concat();
+            for chunk_size in 1..=wire.len() {
+                let mut detector = ZmodemDetector::new();
+                let mut shown = Vec::new();
+                let mut detected = false;
+                for part in wire.chunks(chunk_size) {
+                    if detector.is_idle() && !ZmodemDetector::output_may_contain_trigger(part) {
+                        detector.note_passthrough(part);
+                        shown.extend_from_slice(part);
+                        continue;
+                    }
+                    match detector.feed(part) {
+                        ZmodemDetectResult::NoMatch { passthrough } => shown.extend(passthrough),
+                        ZmodemDetectResult::Detected {
+                            direction,
+                            passthrough,
+                            ..
+                        } => {
+                            assert_eq!(direction, expected_direction);
+                            shown.extend(passthrough);
+                            detected = true;
+                        }
+                    }
+                }
+                assert!(detected);
+                assert_eq!(shown, b"$ command\r\n", "chunk size {chunk_size}");
+            }
+        }
+    }
+
+    #[test]
+    fn provisional_startup_text_without_a_transfer_is_preserved() {
+        for text in [
+            b"r".as_slice(),
+            b"rz",
+            b"rz\r",
+            b"rz\r\n",
+            b"rz waiting to receive.",
+        ] {
+            let mut detector = ZmodemDetector::new();
+            let now = Instant::now();
+            let mut shown = Vec::new();
+            for byte in text {
+                let ZmodemDetectResult::NoMatch { passthrough } = detector.feed_at(&[*byte], now)
+                else {
+                    panic!("text must not trigger a transfer");
+                };
+                shown.extend(passthrough);
+            }
+            shown.extend(detector.flush_pending_if_idle(now + Duration::from_secs(2)));
+            assert_eq!(shown, text);
+        }
+    }
+
+    #[test]
+    fn complete_startup_text_waits_for_delayed_header_without_leaking() {
+        for (startup, header) in [
+            (b"rz\r".as_slice(), b"**\x18B00".as_slice()),
+            (b"rz waiting to receive.", b"**\x18B01"),
+        ] {
+            let mut detector = ZmodemDetector::new();
+            let now = Instant::now();
+            let ZmodemDetectResult::NoMatch { passthrough } = detector.feed_at(startup, now) else {
+                panic!("expected prefix")
+            };
+            assert!(passthrough.is_empty());
+            assert!(
+                detector
+                    .flush_pending_if_idle(now + Duration::from_millis(100))
+                    .is_empty()
+            );
+            let ZmodemDetectResult::Detected { passthrough, .. } =
+                detector.feed_at(header, now + Duration::from_millis(200))
+            else {
+                panic!("expected header")
+            };
+            assert!(passthrough.is_empty());
+        }
+    }
+
+    #[test]
+    fn startup_text_after_bypassed_output_does_not_depend_on_stale_line_context() {
+        for startup in [b"rz\r".as_slice(), b"rz waiting to receive."] {
+            let header = if startup == b"rz\r" {
+                b"**\x18B00"
+            } else {
+                b"**\x18B01"
+            };
+            for chunk_size in 1..=startup.len() + header.len() {
+                let mut detector = ZmodemDetector::new();
+                // The bridge can render the newline and command echo directly;
+                // the detector's last observed bytes still end mid-line.
+                detector.note_passthrough(b"shell> ");
+                let mut shown = Vec::new();
+                let wire = [startup, header.as_slice()].concat();
+                for part in wire.chunks(chunk_size) {
+                    match detector.feed(part) {
+                        ZmodemDetectResult::NoMatch { passthrough }
+                        | ZmodemDetectResult::Detected { passthrough, .. } => {
+                            shown.extend(passthrough)
+                        }
+                    }
+                }
+                assert!(shown.is_empty(), "chunk size {chunk_size}: {shown:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn startup_text_after_shell_control_sequences_is_removed_only_with_a_header() {
+        let prefix = b"$ sz file\r\n\x1b[?2004l\r";
+        for header in [b"**\x18B00".as_slice(), b"ordinary text"] {
+            let wire = [prefix.as_slice(), b"rz\r", header].concat();
+            let mut detector = ZmodemDetector::new();
+            let shown = match detector.feed(&wire) {
+                ZmodemDetectResult::NoMatch { passthrough }
+                | ZmodemDetectResult::Detected { passthrough, .. } => passthrough,
+            };
+            if header == b"**\x18B00" {
+                assert_eq!(shown, prefix);
+            } else {
+                assert_eq!(shown, wire);
             }
         }
     }

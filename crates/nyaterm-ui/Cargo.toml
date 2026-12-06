@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+anyhow.workspace = true
+lsp-types = "0.97"
 nyaterm-core.workspace = true
 gpui.workspace = true
 ropey = { version = "=2.0.0-beta.1", features = ["metric_lines_lf"] }
@@ -45,6 +47,7 @@ gpui-kit = { workspace = true, features = [
     "tree-sitter-zig",
 ] }
 url.workspace = true
+percent-encoding.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

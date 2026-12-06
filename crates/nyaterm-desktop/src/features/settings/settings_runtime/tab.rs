@@ -97,6 +97,8 @@ impl NyaTermApp {
 
     /// Remove the settings tab after the draft has been restored or applied.
     pub(in crate::features) fn close_settings_workspace_tab(&mut self, cx: &mut Context<Self>) {
+        let panel = self.settings_panel.clone();
+        cx.defer(move |cx| panel.update(cx, |panel, cx| panel.clear_global_search(cx)));
         if let Some(controller) = self
             .desktop_controller
             .as_ref()
@@ -175,7 +177,7 @@ mod tests {
         cx.update_entity(&app, |app, cx| {
             app.open_page(NavItem::Settings, cx);
 
-            assert!(app.shell.has_settings_draft());
+            assert!(app.settings.has_settings_draft());
             assert!(
                 app.workspace_tab_ids().iter().any(|tab| tab == &key),
                 "settings must be an ordinary workspace tab"
@@ -194,13 +196,13 @@ mod tests {
             // Switching back to the session keeps the settings tab and draft.
             app.activate_workspace_tab("local", cx);
             assert_eq!(app.active_workspace_tab().as_deref(), Some("local"));
-            assert!(app.shell.has_settings_draft());
+            assert!(app.settings.has_settings_draft());
             app.activate_workspace_tab(&key, cx);
             assert_eq!(app.active_workspace_tab().as_deref(), Some(key.as_str()));
 
             // Closing settings returns to the session tab and keeps it alive.
             app.cancel_settings(cx);
-            assert!(!app.shell.has_settings_draft());
+            assert!(!app.settings.has_settings_draft());
             assert!(!app.workspace_tab_ids().iter().any(|tab| tab == &key));
             assert_eq!(app.active_workspace_tab().as_deref(), Some("local"));
             assert!(app.session.has_session("local"));
@@ -223,15 +225,19 @@ mod tests {
             .add_window_view(move |window, cx| nyaterm_ui::nya_root(host_app.clone(), window, cx));
         let vcx: &mut gpui::VisualTestContext = vcx;
         let draw = |vcx: &mut gpui::VisualTestContext| {
-            vcx.run_until_parked();
-            vcx.update(|window, cx| {
-                _ = window.draw(cx);
-            });
+            // Tab activation queues panel snapshots and scroll updates. Flush
+            // their frames before reading bounds for the next pointer action.
+            for _ in 0..3 {
+                vcx.run_until_parked();
+                vcx.update(|window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.refresh();
+                    _ = window.draw(cx);
+                });
+            }
             vcx.run_until_parked();
         };
-        for _ in 0..3 {
-            draw(vcx);
-        }
+        draw(vcx);
 
         assert!(
             vcx.debug_bounds("settings-tab").is_some(),
@@ -384,7 +390,7 @@ mod tests {
                     !app.workspace_tab_ids().iter().any(|tab| tab == &key),
                     "discarding the theme draft closes the settings tab"
                 );
-                assert!(!app.shell.has_settings_draft());
+                assert!(!app.settings.has_settings_draft());
                 assert!(app.session.has_session("local"));
             });
         });
@@ -468,7 +474,7 @@ mod tests {
                     app.workspace_tab_ids().iter().any(|tab| tab == &key),
                     "the tab survives while the confirmation is open"
                 );
-                assert!(app.shell.has_settings_draft());
+                assert!(app.settings.has_settings_draft());
                 assert!(
                     app.session.has_session("local"),
                     "a settings dialog must not tear down the running session"

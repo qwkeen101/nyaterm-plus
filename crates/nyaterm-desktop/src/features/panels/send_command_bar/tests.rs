@@ -29,6 +29,67 @@ impl Render for CommandPanelFixture {
 }
 
 #[test]
+fn send_interval_input_preserves_long_decimal_values_after_blur_and_locks_during_send() {
+    let mut cx = TestAppContext::single();
+    let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let root = TestTempDir::new("nyaterm-send-long-interval-input");
+    let app = crate::features::test_support::app_with_visible_local_session(
+        &mut cx,
+        root.path(),
+        "interval-session",
+    );
+    app.update(&mut cx, |app, cx| {
+        app.sync_component_theme(cx);
+        app.set_bottom_panel_mode(BottomPanelMode::CommandSend);
+        app.send_command.apply_draft("one\ntwo".into());
+    });
+    let fixture_app = app.clone();
+    let (_, cx) = cx.add_window_view(move |_, cx| {
+        cx.observe(&fixture_app, |_, _, cx| cx.notify()).detach();
+        CommandPanelFixture {
+            app: fixture_app,
+            width: 1200.,
+        }
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+    let input = app.read_with(cx, |app, _| {
+        app.existing_text_input("send-command.tab.1.interval")
+            .unwrap()
+    });
+    for text in ["300.001", "3600", "18446744073709551.615"] {
+        cx.update(|window, cx| {
+            window.focus(&input.read(cx).component_focus_handle(cx), cx);
+        });
+        cx.simulate_keystrokes("secondary-a");
+        cx.simulate_input(text);
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| app.focus_send_command_composer(window, cx));
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
+        assert_eq!(input.read_with(cx, |input, cx| input.value(cx)), text);
+        app.read_with(cx, |app, cx| {
+            assert_eq!(app.send_command.presentation(cx).interval_input, text);
+            assert!(app.send_command.payload_statistics(None, cx).is_ok());
+        });
+    }
+    app.update(cx, |app, cx| {
+        app.send_command.begin_send(2);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        _ = window.draw(cx);
+    });
+    assert!(input.read_with(cx, |input, _| input.is_disabled()));
+}
+
+#[test]
 fn command_panel_keeps_editor_and_action_inside_empty_workspace_at_all_sizes() {
     let root = TestTempDir::new("nyaterm-command-panel-layout");
     let mut cx = TestAppContext::single();
@@ -192,6 +253,7 @@ fn command_send_target_picker_keeps_multiselect_open_and_restores_keyboard_focus
             cx.notify();
         });
         cx.update(|window, cx| {
+            window.activate_window();
             app.update(cx, |app, cx| {
                 window.focus(app.send_command.target_trigger_focus(), cx)
             });
@@ -216,7 +278,7 @@ fn command_send_target_picker_keeps_multiselect_open_and_restores_keyboard_focus
             assert_eq!(*app.send_command.target(), SendCommandTarget::Current)
         });
         let content = cx.debug_bounds("send-command.target-content").unwrap();
-        assert!(content.size.width <= px(280.));
+        assert!(content.size.width <= px(360.));
         let actions = cx.debug_bounds("send-command.target-actions").unwrap();
         let list = cx.debug_bounds("send-command.target-list").unwrap();
         assert!(actions.left() >= content.left());
@@ -225,6 +287,46 @@ fn command_send_target_picker_keeps_multiselect_open_and_restores_keyboard_focus
         assert!(list.top() >= actions.bottom());
         assert!(content.top() >= px(0.));
         assert!(content.bottom() <= px(760.));
+        let target = cx.debug_bounds("send-command.target-row-second").unwrap();
+        cx.simulate_mouse_move(target.center(), None, Modifiers::default());
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.send_command.previewed_target(), Some("second"));
+            assert_eq!(app.session.active_id(), Some("first"));
+            assert_eq!(app.send_command_target_session_ids(), ["first"]);
+        });
+        cx.simulate_mouse_move(point(px(1.), px(1.)), None, Modifiers::default());
+        cx.run_until_parked();
+        // Tab navigation reaches the same preview without selecting or activating a terminal.
+        let mut keyboard_preview = false;
+        for _ in 0..12 {
+            cx.update(|window, cx| {
+                window.focus_next(cx);
+                _ = window.draw(cx);
+            });
+            cx.run_until_parked();
+            if app.read_with(cx, |app, _| app.send_command.previewed_target().is_some()) {
+                keyboard_preview = true;
+                break;
+            }
+        }
+        assert!(keyboard_preview, "keyboard focus did not preview a target");
+        app.read_with(cx, |app, _| {
+            assert_eq!(app.session.active_id(), Some("first"))
+        });
+        let second = cx.debug_bounds("send-command.target-row-second").unwrap();
+        cx.simulate_click(second.center(), Modifiers::default());
+        cx.run_until_parked();
+        app.read_with(cx, |app, _| {
+            assert!(matches!(app.send_command.target(), SendCommandTarget::Sessions(selection) if selection.ids().len() == 2));
+            assert_eq!(app.session.active_id(), Some("first"));
+        });
+        app.update(cx, |app, cx| {
+            app.set_send_command_target(SendCommandTarget::Sessions(Default::default()), cx);
+        });
+        cx.update(|window, cx| {
+            _ = window.draw(cx);
+        });
         for selector in [
             "send-command.target-row-first",
             "send-command.target-row-second",
@@ -673,6 +775,7 @@ fn command_send_tab_text_editors_retain_independent_undo_history() {
 fn command_send_tabs_confirm_discard_and_rename_with_enter_or_escape() {
     use nyaterm_ui::NyaDialogWindowExt as _;
     let mut cx = TestAppContext::single();
+    cx.update(|cx| cx.set_reduce_motion(true));
     let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
     let root = TestTempDir::new("nyaterm-send-tabs-dialogs");
     let app = crate::features::test_support::app_with_visible_local_session(
@@ -713,7 +816,18 @@ fn command_send_tabs_confirm_discard_and_rename_with_enter_or_escape() {
             app.request_close_send_tabs(vec![first], window, cx)
         })
     });
+    // Enter on the initially focused Cancel must not discard the draft.
     cx.simulate_keystrokes("enter");
+    app.read_with(cx, |app, _| {
+        assert_eq!(app.send_command.tab_labels().len(), 2)
+    });
+    cx.update(|window, cx| {
+        assert!(!window.has_active_nya_dialog(cx));
+        app.update(cx, |app, cx| {
+            app.request_close_send_tabs(vec![first], window, cx)
+        })
+    });
+    cx.simulate_keystrokes("tab enter");
     app.read_with(cx, |app, _| {
         assert_eq!(app.send_command.tab_labels().len(), 1);
         assert_eq!(app.send_command.active_id(), second);

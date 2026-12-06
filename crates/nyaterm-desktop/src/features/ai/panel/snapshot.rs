@@ -1,6 +1,6 @@
 use super::{
     AI_COMPOSER_RESIZE_HANDLE_ID, AiAgentStepPresentation, AiHeaderPresentation,
-    AiMentionCandidate, AiModelChoice, AiPanelChrome, AiPanelSnapshot, AiTargetSession, harness,
+    AiMentionCandidate, AiModelChoice, AiPanelChrome, AiPanelSnapshot, AiTargetSession,
 };
 use crate::features::NyaTermApp;
 use crate::features::formatting::short_id;
@@ -107,7 +107,12 @@ impl NyaTermApp {
         self.ai.clear_panel_refresh_request();
         let snapshot = self.build_ai_panel_snapshot(cx);
         let panel = self.ai_panel.clone();
+        let pending_changed =
+            panel.read(cx).window_pending_count() != snapshot.window_pending_count;
         panel.update(cx, |panel, cx| panel.set_snapshot(snapshot, cx));
+        if pending_changed {
+            cx.notify();
+        }
     }
 
     fn ai_model_provider_presentation(
@@ -267,42 +272,23 @@ impl NyaTermApp {
             })
             .unwrap_or_default()
             .into();
-        let mut native_answer_inputs = Vec::new();
-        if let Some(view) = &native_run
-            && view.status == nyaterm_core::ai::harness::AgentRunStatus::WaitingForUser
-            && let Some(call_id) = &view.call_id
-        {
-            for (index, question) in view.questions.iter().enumerate() {
-                let id = harness::answer_input_id(&view.run_id, call_id, index);
-                self.ensure_text_input(
-                    id.clone(),
-                    view.answers
-                        .get(&question.id)
-                        .map(String::as_str)
-                        .unwrap_or_default(),
-                    TextInputSetup::placeholder(t!("ai.harness.answerPlaceholder"))
-                        .submit_on_enter(),
-                    cx,
-                );
-                if let Some(input) = self.existing_text_input(&id) {
-                    native_answer_inputs.push(input);
-                }
-            }
-        }
+        let native_questionnaire = self.prepare_native_questionnaire(native_run.as_ref(), cx);
         let (viewport_width, viewport_height) = self.shell.viewport_size();
 
         AiPanelSnapshot {
+            window_pending_count: self.workspace_pending_count(),
             index: Arc::default(),
             native_run,
             native_approvals,
             acp_approvals: self.ai.acp_approval_views().into(),
-            native_answer_inputs,
+            native_questionnaire,
             ui_font_family: if self.settings.summary().ui_font_family.trim().is_empty() {
                 crate::features::shell::gpui_ui_font_fallback().into()
             } else {
                 self.gpui_ui_font().family.into()
             },
             chrome: AiPanelChrome {
+                metrics: self.effective_ui_metrics(),
                 palette,
                 transparent_surface: self.shell_transparent_color(palette.surface),
                 surface: self.shell_surface_color(palette.surface),
@@ -381,6 +367,13 @@ impl NyaTermApp {
             expanded_execution_groups: self
                 .ai
                 .expanded_execution_groups()
+                .iter()
+                .cloned()
+                .collect::<Vec<_>>()
+                .into(),
+            expanded_execution_plans: self
+                .ai
+                .expanded_execution_plans()
                 .iter()
                 .cloned()
                 .collect::<Vec<_>>()
