@@ -8347,7 +8347,7 @@ dependencies = [
  "portable-pty",
  "rand 0.10.3",
  "regex",
- "reqwest",
+ "reqwest 0.13.5",
  "russh",
  "rustls",
  "rustls-native-certs",
