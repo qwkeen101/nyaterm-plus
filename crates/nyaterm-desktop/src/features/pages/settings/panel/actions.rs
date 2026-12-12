@@ -443,6 +443,9 @@ macro_rules! forward_app_action {
     };
 }
 
+#[cfg(target_os = "macos")]
+forward_app_action!(toggle_font_smoothing);
+
 forward_app_action!(
     add_search_engine,
     cancel_github_gist_auth,
@@ -503,6 +506,7 @@ forward_app_action!(
     toggle_terminal_action_links,
     toggle_terminal_action_links_insert_commands,
     toggle_terminal_reconnect_restore_cwd,
+    toggle_terminal_duplicate_inherit_cwd,
     toggle_terminal_serial_reconnect_send_enter,
     toggle_terminal_bell,
     toggle_terminal_zebra_stripes,

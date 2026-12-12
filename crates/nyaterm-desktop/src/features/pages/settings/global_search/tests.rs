@@ -19,6 +19,19 @@ fn search_matches_names_in_chinese_and_english_and_requires_every_word() {
 }
 
 #[test]
+fn font_rendering_search_entries_are_only_available_on_macos() {
+    nyaterm_i18n::preload().expect("catalog");
+    let entries = build_index("en", &nyaterm_core::AppSettingsSummary::default());
+    for key in ["settings.fontRendering", "settings.fontSmoothing"] {
+        assert_eq!(
+            entries.iter().any(|entry| entry.id.key == key),
+            cfg!(target_os = "macos"),
+            "{key}"
+        );
+    }
+}
+
+#[test]
 fn catalog_ids_are_unique_and_fallbacks_exist_in_the_same_category() {
     let mut ids = std::collections::HashSet::new();
     for def in DEFINITIONS {
@@ -319,4 +332,27 @@ fn global_search_does_not_prevent_cancel_from_restoring_the_draft_and_clears_on_
         assert!(panel.search.input.read(cx).value(cx).is_empty());
         assert!(panel.search.pending.is_none());
     });
+}
+
+#[gpui::test]
+fn action_layout_deep_links_expand_and_reveal_the_requested_editor(cx: &mut TestAppContext) {
+    use nyaterm_core::models::settings::action_layout::ActionSurface;
+    let dir = TestConfigDir::new("nyaterm-action-layout-settings-navigation");
+    let _cleanup = TestAppCleanup::new(cx);
+    let (app, host, cx) = setup(cx, &dir);
+    for surface in ActionSurface::ALL {
+        app.update(cx, |app, cx| app.open_action_layout_settings(surface, cx));
+        draw(cx);
+        host.read_with(cx, |host, cx| {
+            let panel = host.panel.read(cx);
+            assert_eq!(panel.action_layout_expanded, Some(surface));
+        });
+        let selector = format!("{}-row-{}", surface.id(), surface.catalog()[0]);
+        let selector: &'static str = Box::leak(selector.into_boxed_str());
+        let bounds = cx.debug_bounds(selector).expect("expanded editor row");
+        assert!(
+            bounds.top() >= px(0.) && bounds.bottom() <= px(720.),
+            "deep link scrolls the editor into view: {bounds:?}"
+        );
+    }
 }

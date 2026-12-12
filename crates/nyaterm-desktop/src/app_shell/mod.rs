@@ -12,6 +12,8 @@ pub(crate) use controller::native_menu;
 mod process_state;
 mod recovery;
 pub(crate) mod session_hub;
+#[cfg(any(target_os = "macos", test))]
+mod startup_font_rendering;
 pub(crate) mod tab_drag;
 mod window_state;
 
@@ -528,7 +530,7 @@ impl AppShell {
             },
         };
         if let AppShellLifecycle::Recovery(state) = &mut self.lifecycle {
-            state.diagnostics_status = Some("Exporting diagnostics...".to_string());
+            state.diagnostics_status = Some("Exporting diagnostics…".to_string());
         }
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -1052,7 +1054,7 @@ impl AppShell {
                 .bg(rgb(0x101214))
                 .text_color(rgb(0xe7e9ea))
                 .child(format!(
-                    "Loading {} data...",
+                    "Loading {} data…",
                     nyaterm_core::app_identity::AppFlavor::current().display_name()
                 ))
                 .into_any_element(),

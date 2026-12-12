@@ -28,6 +28,39 @@ fn flatten(json: &str) -> HashMap<String, String> {
     catalog::parse(json).expect("catalog must contain unique string translations")
 }
 
+const INLINE_ELLIPSIS_KEYS: &[&str] = &[
+    "ai.placeholder",
+    "serialSend.shellPlaceholder",
+    "settings.syncConflictGroupMoreFields",
+];
+
+#[test]
+fn shipped_ui_catalogs_use_single_typographic_ellipsis() {
+    for (locale, json) in CATALOGS {
+        for (key, value) in flatten(json) {
+            assert!(
+                !value.contains(".."),
+                "{locale}: {key} contains consecutive ASCII dots: {value}"
+            );
+            assert!(
+                !value.contains(".…") && !value.contains("…."),
+                "{locale}: {key} mixes ASCII and typographic ellipsis: {value}"
+            );
+            let ellipsis_count = value.matches('…').count();
+            assert!(
+                ellipsis_count <= 1,
+                "{locale}: {key} contains more than one ellipsis: {value}"
+            );
+            if ellipsis_count == 1 && !INLINE_ELLIPSIS_KEYS.contains(&key.as_str()) {
+                assert!(
+                    value.ends_with('…'),
+                    "{locale}: {key} places the ellipsis before the end: {value}"
+                );
+            }
+        }
+    }
+}
+
 /// The set of `%{name}` placeholders a translation references.
 fn placeholder_names(value: &str) -> BTreeSet<String> {
     static PLACEHOLDER: std::sync::LazyLock<Regex> =
@@ -62,6 +95,39 @@ fn every_android_label_and_error_is_translated_in_all_seven_catalogs() {
             );
             assert_eq!(
                 rust_i18n::t!(key.as_str(), locale = *locale),
+                value.as_str(),
+                "{locale}: {key}"
+            );
+        }
+    }
+}
+
+#[test]
+fn browser_proxy_labels_are_translated_in_all_seven_catalogs() {
+    crate::preload().unwrap();
+    let english = flatten(catalog_source("en"));
+    for key in [
+        "connection.browserProxyExternalFallback",
+        "browser.proxyRelayFailed",
+        "dialog.browserNetworkDescription",
+        "dialog.browserAuthenticationLimits",
+        "dialog.browserProxyEmbeddedUnavailable",
+    ] {
+        for (locale, json) in CATALOGS {
+            let value = flatten(json)
+                .get(key)
+                .unwrap_or_else(|| panic!("{locale}: missing {key}"))
+                .clone();
+            assert!(!value.trim().is_empty(), "{locale}: {key}");
+            // The relay-failure message interpolates the error; every locale
+            // must use the same placeholder or it renders literally.
+            assert_eq!(
+                placeholder_names(&value),
+                placeholder_names(&english[key]),
+                "{locale}: {key} placeholders"
+            );
+            assert_eq!(
+                rust_i18n::t!(key, locale = *locale),
                 value.as_str(),
                 "{locale}: {key}"
             );

@@ -114,6 +114,11 @@ pub(super) fn build_index(locale: &str, settings: &AppSettingsSummary) -> Vec<Se
             if def.key == "settings.windowDecorations" && !cfg!(target_os = "linux") {
                 continue;
             }
+            if matches!(def.key, "settings.fontRendering" | "settings.fontSmoothing")
+                && !cfg!(target_os = "macos")
+            {
+                continue;
+            }
             entries.push(entry(def, locale));
         }
         if tab == SettingsTab::Keybindings {
@@ -131,7 +136,12 @@ pub(super) fn build_index(locale: &str, settings: &AppSettingsSummary) -> Vec<Se
                 );
                 let keys = shortcut_keys_for(shortcut.id.as_str(), &settings.keybindings)
                     .unwrap_or_else(|| shortcut.default_keys());
-                result.description = format_hotkey_for_display(&keys);
+                result.description =
+                    if keys.is_empty() && settings.keybindings.contains_key(shortcut.id.as_str()) {
+                        t!("settings.keybindingsDisabled", locale = locale).into_owned()
+                    } else {
+                        format_hotkey_for_display(&keys)
+                    };
                 result.aliases = format!("{} {}", keys, result.description).to_lowercase();
                 entries.push(result);
             }
@@ -548,6 +558,14 @@ pub(super) const DEFINITIONS: &[Definition] = &[
         parent: "settings.sessionBehavior",
         anchor: None,
         aliases: "",
+    },
+    Definition {
+        tab: SettingsTab::TerminalGeneral,
+        key: "settings.duplicateInheritCwd",
+        description: Some("settings.duplicateInheritCwdDesc"),
+        parent: "settings.sessionBehavior",
+        anchor: None,
+        aliases: "ssh duplicate multiplex cwd directory 复制 复用 目录",
     },
     Definition {
         tab: SettingsTab::TerminalGeneral,
@@ -972,6 +990,22 @@ pub(super) const DEFINITIONS: &[Definition] = &[
         parent: "__page__",
         anchor: None,
         aliases: "",
+    },
+    Definition {
+        tab: SettingsTab::Appearance,
+        key: "settings.fontRendering",
+        description: None,
+        parent: "__page__",
+        anchor: None,
+        aliases: "",
+    },
+    Definition {
+        tab: SettingsTab::Appearance,
+        key: "settings.fontSmoothing",
+        description: Some("settings.fontSmoothingDesc"),
+        parent: "settings.fontRendering",
+        anchor: None,
+        aliases: "font smoothing antialiasing thin strokes 字体 平滑 抗锯齿 纤细",
     },
     Definition {
         tab: SettingsTab::General,
@@ -1636,6 +1670,30 @@ pub(super) const DEFINITIONS: &[Definition] = &[
         parent: "__page__",
         anchor: None,
         aliases: "",
+    },
+    Definition {
+        tab: SettingsTab::Interaction,
+        key: "settings.terminalMenuLayout",
+        description: Some("settings.actionLayoutsDescription"),
+        parent: "__page__",
+        anchor: None,
+        aliases: "menu toolbar customize 菜单 工具栏 排序 隐藏",
+    },
+    Definition {
+        tab: SettingsTab::Interaction,
+        key: "settings.fileBrowserToolbarLayout",
+        description: Some("settings.actionLayoutsDescription"),
+        parent: "__page__",
+        anchor: None,
+        aliases: "menu toolbar customize 菜单 工具栏 排序 隐藏",
+    },
+    Definition {
+        tab: SettingsTab::Interaction,
+        key: "settings.connectionsToolbarLayout",
+        description: Some("settings.actionLayoutsDescription"),
+        parent: "__page__",
+        anchor: None,
+        aliases: "menu toolbar customize 菜单 工具栏 排序 隐藏",
     },
     Definition {
         tab: SettingsTab::Interaction,

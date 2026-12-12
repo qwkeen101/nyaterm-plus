@@ -230,6 +230,7 @@ impl ConnectionStore {
                 &["appearance", "bold_default_foreground"],
                 false,
             ),
+            font_smoothing: json_bool(&value, &["appearance", "font_smoothing"], false),
             x11_display: json_string(&value, &["terminal", "x11_display"], ""),
             x11_mode: nyaterm_core::x11::X11Mode::parse(&json_string(
                 &value,
@@ -300,6 +301,11 @@ impl ConnectionStore {
             terminal_reconnect_restore_cwd: json_bool(
                 &value,
                 &["terminal", "reconnect_restore_cwd"],
+                false,
+            ),
+            terminal_duplicate_inherit_cwd: json_bool(
+                &value,
+                &["terminal", "duplicate_inherit_cwd"],
                 false,
             ),
             terminal_serial_reconnect_send_enter: json_bool(
@@ -734,6 +740,11 @@ impl ConnectionStore {
             ),
             minimize_to_tray: json_bool(&value, &["general", "minimize_to_tray"], false),
             confirm_on_close: json_bool(&value, &["general", "confirm_on_close"], true),
+            action_layouts: json_path(&value, &["general", "action_layouts"])
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()?
+                .unwrap_or_default(),
             connection_type_layout: json_path(&value, &["general", "connection_type_layout"])
                 .cloned()
                 .map(serde_json::from_value)
@@ -1512,6 +1523,11 @@ impl ConnectionStore {
         } else {
             remove_nested_json_value(&mut value, &["appearance", "bold_default_foreground"]);
         }
+        if settings.font_smoothing {
+            set_nested_json_bool(&mut value, &["appearance", "font_smoothing"], true);
+        } else {
+            remove_nested_json_value(&mut value, &["appearance", "font_smoothing"]);
+        }
         set_nested_json_string(
             &mut value,
             &["terminal", "x11_display"],
@@ -1647,6 +1663,15 @@ impl ConnectionStore {
             &["terminal", "reconnect_restore_cwd"],
             serde_json::Value::Bool(settings.terminal_reconnect_restore_cwd),
         );
+        let unsupported_inherit_cwd = json_path(&value, &["terminal", "duplicate_inherit_cwd"])
+            .is_some_and(|raw| !raw.is_boolean());
+        if !unsupported_inherit_cwd || settings.terminal_duplicate_inherit_cwd {
+            set_nested_json_value(
+                &mut value,
+                &["terminal", "duplicate_inherit_cwd"],
+                settings.terminal_duplicate_inherit_cwd.into(),
+            );
+        }
         set_nested_json_value(
             &mut value,
             &["terminal", "serial_reconnect_send_enter"],
@@ -1900,6 +1925,16 @@ impl ConnectionStore {
             &mut value,
             &["general", "open_new_connection_after_save"],
             serde_json::Value::Bool(settings.open_new_connection_after_save),
+        );
+        if let Some(layouts) = json_path(&value, &["general", "action_layouts"]) {
+            serde_json::from_value::<nyaterm_core::models::settings::action_layout::ActionLayouts>(
+                layouts.clone(),
+            )?;
+        }
+        set_nested_json_value(
+            &mut value,
+            &["general", "action_layouts"],
+            serde_json::to_value(&settings.action_layouts)?,
         );
         // Validate the existing layout before replacing any user preferences.
         if let Some(layout) = json_path(&value, &["general", "connection_type_layout"]) {

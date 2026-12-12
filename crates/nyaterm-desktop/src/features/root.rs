@@ -1404,6 +1404,11 @@ impl NyaTermApp {
         &mut self,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // Prompt activation and nested-dialog restore only request focus; the
+        // request becomes satisfiable once this layer exists, which is a result
+        // of a paint. Arming here is the point where "the input now exists"
+        // first holds on every mount site (main window, editor child window).
+        self.ensure_pending_focus_clock(cx);
         let host_key_prompt = self.session.prompt_active_host_key().cloned();
         let agent_prompt = self.session.prompt_active_agent().cloned();
         let credential_prompt = self.session.prompt_active_credential().cloned();
@@ -1810,6 +1815,7 @@ mod tests {
 
     fn root_render_benchmark_session(name: String) -> SessionRuntimeMetadata {
         SessionRuntimeMetadata {
+            temporary_encoding: None,
             confirmed_ssh_runtime_mode: None,
             pending_ssh_startup_command: None,
             ssh_config: None,

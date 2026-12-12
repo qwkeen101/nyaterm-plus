@@ -1,6 +1,7 @@
 use gpui::{
-    AppContext as _, Context, Entity, FocusHandle, IntoElement, Modifiers, Render, ScrollDelta,
-    ScrollEvent, TestAppContext, VisualTestContext, Window, div, point, prelude::*, px, size,
+    AppContext as _, Context, Entity, FocusHandle, IntoElement, KeyUpEvent, Keystroke, Modifiers,
+    Render, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, Window, div, point,
+    prelude::*, px, size,
 };
 use nyaterm_core::{AiExecutionProfile, test_support::TestTempDir};
 use nyaterm_transport::LocalSessionConfig;
@@ -79,6 +80,7 @@ fn session_lists_scroll_to_last_row_without_moving_search_or_footer(cx: &mut Tes
             app.session.register_session_metadata(
                 &format!("session-{index}"),
                 SessionRuntimeMetadata {
+                    temporary_encoding: None,
                     confirmed_ssh_runtime_mode: None,
                     pending_ssh_startup_command: None,
                     ssh_config: None,
@@ -249,6 +251,9 @@ fn escape_dismisses_delete_confirmation_before_closing_groups_window(cx: &mut Te
     draw(&mut visual);
     // Confirmation prompts initially focus Cancel; Tab selects Delete.
     visual.simulate_keystrokes("tab enter");
+    visual.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
     draw(&mut visual);
     assert!(app.read_with(cx, |app, _| app.sync_input.groups().is_empty()));
 }

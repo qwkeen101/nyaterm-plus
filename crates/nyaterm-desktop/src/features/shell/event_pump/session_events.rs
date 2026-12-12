@@ -166,7 +166,7 @@ impl NyaTermApp {
         let mut bridge_drained_ui_events = 0usize;
         let mut bridge_drained_ui_output_bytes = 0usize;
         let mut pending_frame_outputs: Vec<(String, Vec<u8>)> = Vec::new();
-        let mut script_boundary_waiting_for_sideband = None;
+        let mut output_boundary_waiting_for_sideband = None;
         if self.session.pending_events_are_empty() {
             if self.session.event_bridge_has_pending_ui_work() {
                 let drain = self
@@ -259,6 +259,27 @@ impl NyaTermApp {
                         }
                     }
                     SessionEvent::OutputBoundary { session_id, token } => {
+                        if token.starts_with("encoding:") {
+                            if !self.session_sideband_detectors_idle(&session_id)
+                                && !self.xymodem_transfer_active(&session_id)
+                                && !self.trzsz_transfer_active(&session_id)
+                                && !self.zmodem_owns_terminal_input(&session_id)
+                            {
+                                output_boundary_waiting_for_sideband = Some(session_id.clone());
+                                self.session
+                                    .defer_pending_event(SessionEvent::OutputBoundary {
+                                        session_id,
+                                        token,
+                                    });
+                                break;
+                            }
+                            self.flush_pending_session_frame_outputs(
+                                &mut pending_frame_outputs,
+                                &mut drain_timings,
+                            );
+                            self.complete_terminal_encoding_change(&session_id, &token, cx);
+                            continue;
+                        }
                         if self.is_script_output_boundary(&token)
                             && !self.session_sideband_detectors_idle(&session_id)
                         {
@@ -272,7 +293,7 @@ impl NyaTermApp {
                                 // Drain them before registering a fresh observer or
                                 // returning a discard cursor; later source bytes
                                 // must remain behind the fence until then.
-                                script_boundary_waiting_for_sideband = Some(session_id.clone());
+                                output_boundary_waiting_for_sideband = Some(session_id.clone());
                                 self.session
                                     .defer_pending_event(SessionEvent::OutputBoundary {
                                         session_id,
@@ -319,7 +340,23 @@ impl NyaTermApp {
                             &mut pending_frame_outputs,
                             &mut drain_timings,
                         );
-                        self.commands.set_command_context(session_id, context);
+                        self.commands
+                            .set_command_context(session_id.clone(), context);
+                        // Mode confirmation and shell discovery can arrive in
+                        // either order, including with a zero startup delay.
+                        let startup = self.session.metadata_mut(&session_id).and_then(|metadata| {
+                            metadata
+                                .pending_ssh_startup_command
+                                .as_ref()
+                                .is_some_and(
+                                    crate::models::StartupCommandRequest::is_directory_inheritance,
+                                )
+                                .then(|| metadata.pending_ssh_startup_command.take())
+                                .flatten()
+                        });
+                        if let Some(startup) = startup {
+                            self.schedule_startup_command(session_id, startup, cx);
+                        }
                     }
                     SessionEvent::CommandAccepted {
                         session_id,
@@ -393,6 +430,7 @@ impl NyaTermApp {
                         {
                             let startup = metadata.pending_ssh_startup_command.take();
                             if mode == nyaterm_core::models::ssh_runtime::SshRuntimeMode::Sftp {
+                                self.terminal.cancel_pending_automatic_input(&session_id);
                                 self.ensure_sftp_session_view(&session_id, cx);
                             } else if let Some(startup) = startup {
                                 self.schedule_startup_command(session_id, startup, cx);
@@ -401,6 +439,7 @@ impl NyaTermApp {
                         }
                     }
                     SessionEvent::Exited { session_id, reason } => {
+                        self.terminal.cancel_pending_automatic_input(&session_id);
                         self.extension_session_event(&session_id, false, cx);
                         self.flush_pending_session_frame_outputs(
                             &mut pending_frame_outputs,
@@ -485,12 +524,12 @@ impl NyaTermApp {
         // Process queued continuations before expiring detector prefixes. An
         // incomplete marker must also release text when no next packet arrives.
         if drain_sideband_workers
-            && (script_boundary_waiting_for_sideband.is_some()
+            && (output_boundary_waiting_for_sideband.is_some()
                 || (self.session.pending_events_are_empty()
                     && !self.session.event_bridge_has_pending_ui_work()))
         {
             let now = Instant::now();
-            let (mut outputs, dirty) = if let Some(session) = &script_boundary_waiting_for_sideband
+            let (mut outputs, dirty) = if let Some(session) = &output_boundary_waiting_for_sideband
             {
                 self.drain_zmodem_idle_output_for_session(session, now, cx)
             } else {
@@ -498,7 +537,7 @@ impl NyaTermApp {
             };
             root_chrome_dirty |= dirty;
             let (trzsz_outputs, dirty) =
-                if let Some(session) = &script_boundary_waiting_for_sideband {
+                if let Some(session) = &output_boundary_waiting_for_sideband {
                     self.drain_trzsz_idle_output_for_session(session, now, cx)
                 } else {
                     self.drain_trzsz_idle_output(now, cx)
@@ -1040,7 +1079,7 @@ impl NyaTermApp {
         )
     }
 
-    pub(super) fn session_sideband_detectors_idle(&self, session_id: &str) -> bool {
+    pub(in crate::features) fn session_sideband_detectors_idle(&self, session_id: &str) -> bool {
         !self.xymodem_transfer_active(session_id)
             && self.zmodem_output_can_bypass_detector(session_id, &[])
             && self.trzsz_output_can_bypass_detector(session_id, &[])

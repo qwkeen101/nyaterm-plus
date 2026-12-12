@@ -9,11 +9,14 @@ on:
         type: string
   workflow_call:
     inputs:
+      arches:
+        description: JSON list of architectures to rebuild during recovery
+        type: string
       source_ref:
         required: true
         type: string
       self_hosted_linux:
-        description: Use the NyaTerm x64 runner for tag releases
+        description: Use the NyaTerm x64 and ARM64 runners for tag releases
         required: false
         default: false
         type: boolean
@@ -27,8 +30,16 @@ env:
 
 jobs:
   build:
-    runs-on: ${{ inputs.self_hosted_linux && fromJSON('["self-hosted", "Linux", "X64", "nyaterm-x64"]') || 'ubuntu-24.04' }}
+    name: Build glibc231 ${{ matrix.arch }}
+    runs-on: >-
+      ${{ matrix.arch == 'arm64' &&
+          (inputs.self_hosted_linux && fromJSON('["self-hosted", "Linux", "ARM64", "nyaterm-arm64"]') || 'ubuntu-24.04-arm') ||
+          (inputs.self_hosted_linux && fromJSON('["self-hosted", "Linux", "X64", "nyaterm-x64"]') || 'ubuntu-24.04') }}
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.arches || '["x64","arm64"]') }}
     steps:
       - name: Verify Docker access
         shell: bash
@@ -37,6 +48,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs.source_ref || github.sha }}
+          fetch-depth: ${{ inputs.arches != '' && '0' || '1' }}
       - name: Install verified Docker Buildx
         run: bash scripts/ci/install-docker-buildx.sh
       - uses: actions/setup-python@v5
@@ -52,6 +64,17 @@ jobs:
           with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
               output.write('rust=' + tomllib.load(open('rust-toolchain.toml', 'rb'))['toolchain']['channel'] + '\n')
               output.write('version=' + tomllib.load(open('Cargo.toml', 'rb'))['workspace']['package']['version'] + '\n')
+          PY
+      - name: Apply reviewed Focal audit backport for recovery
+        if: inputs.arches != ''
+        env:
+          WORKFLOW_SHA: ${{ github.workflow_sha }}
+        run: |
+          git show "${WORKFLOW_SHA}:scripts/release/release_recovery.py" > "${RUNNER_TEMP}/release_recovery.py"
+          PYTHONPATH="$RUNNER_TEMP" python - <<'PY'
+          from pathlib import Path
+          from release_recovery import repair_focal_gate
+          repair_focal_gate(Path("scripts/compat/linux-focal/package.py"))
           PY
       - name: Test ABI gate and renderer selection
         run: python3 -m unittest scripts.tests.test_linux_focal scripts.tests.test_linux_focal_launcher
@@ -83,17 +106,18 @@ jobs:
           bash scripts/compat/linux-focal/smoke.sh
       - name: Record compatibility package provenance
         env:
+          TARGET: ${{ matrix.arch == 'arm64' && 'aarch64-unknown-linux-gnu' || 'x86_64-unknown-linux-gnu' }}
           SOURCE_SHA: ${{ steps.identity.outputs.sha }}
           VERSION: ${{ steps.identity.outputs.version }}
         run: >-
           python scripts/release/release_provenance.py record
           --dist dist --records provenance --source-sha "$SOURCE_SHA"
           --version "$VERSION" --run-id "$GITHUB_RUN_ID"
-          --target x86_64-unknown-linux-gnu --variant glibc231
+          --target "$TARGET" --variant glibc231
           --compiler-file target/linux-focal/compiler.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: provenance-linux-x64-glibc231
+          name: provenance-linux-${{ matrix.arch }}-glibc231
           path: provenance/*.json
           overwrite: true
           if-no-files-found: error
@@ -101,18 +125,16 @@ jobs:
       - name: Upload offline package
         uses: actions/upload-artifact@v4
         with:
-          name: NyaTerm-linux-x64-glibc231
+          name: NyaTerm-linux-${{ matrix.arch }}-glibc231
           path: |
             dist/*_glibc231.tar.gz
-            dist/*_glibc231.tar.gz.sha256
             dist/*_glibc231.deb
-            dist/*_glibc231.deb.sha256
           overwrite: true
           if-no-files-found: error
       - name: Upload smoke evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: nyaterm-focal-smoke
+          name: nyaterm-focal-smoke-${{ matrix.arch }}
           path: target/linux-focal/smoke/
           if-no-files-found: ignore
