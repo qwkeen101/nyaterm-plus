@@ -177,12 +177,6 @@ impl TransferPanel {
             scroll.0.borrow_mut().last_item_size = None;
             self.queue_scroll.remeasure();
         }
-        let offset = self.queue_scroll.logical_scroll_top();
-        let anchor = self
-            .snapshot
-            .as_ref()
-            .and_then(|old| old.queue.rows.get(offset.item_ix))
-            .map(|row| row.id.clone());
         self.queue_positions = snapshot
             .queue
             .rows
@@ -191,13 +185,10 @@ impl TransferPanel {
             .map(|(index, row)| (row.id.clone(), index))
             .collect();
         self.queue_updates.clear();
-        self.queue_scroll.reset(snapshot.queue.rows.len());
-        if let Some(index) = anchor.and_then(|id| self.queue_positions.get(&id).copied()) {
-            self.queue_scroll.scroll_to(gpui::ListOffset {
-                item_ix: index,
-                offset_in_item: offset.offset_in_item,
-            });
-        }
+        reset_queue_scroll(&self.queue_scroll, snapshot.queue.rows.len(), |index| {
+            let row = self.snapshot.as_ref()?.queue.rows.get(index)?;
+            self.queue_positions.get(&row.id).copied()
+        });
         self.snapshot = Some(snapshot);
         cx.notify();
     }
@@ -291,6 +282,27 @@ impl Render for TransferPanel {
         // read during a draw, so one app read here would put this panel back on the
         // app's invalidation path and undo the isolation.
         super::transfer_panel(self, window, cx)
+    }
+}
+
+/// A top-aligned reset follows new submissions. Elsewhere keep the same task
+/// in view, falling back to a neighbor if filtering removed the anchor.
+pub(in crate::features) fn reset_queue_scroll(
+    scroll: &gpui::ListState,
+    count: usize,
+    remap: impl Fn(usize) -> Option<usize>,
+) {
+    let offset = scroll.logical_scroll_top();
+    scroll.reset(count);
+    if count == 0 || (offset.item_ix == 0 && offset.offset_in_item <= gpui::px(1.)) {
+        return;
+    }
+    let index = offset.item_ix;
+    if let Some(item_ix) = remap(index)
+        .or_else(|| remap(index + 1))
+        .or_else(|| index.checked_sub(1).and_then(remap))
+    {
+        scroll.scroll_to(gpui::ListOffset { item_ix, ..offset });
     }
 }
 
@@ -505,6 +517,138 @@ mod tests {
         });
         vcx.run_until_parked();
         (app, vcx)
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn middle_click_transfer_sends_only_the_clicked_path_to_the_browser_terminal() {
+        use nyaterm_files::file_browser::FileBrowserBackendKind;
+        use nyaterm_files::sftp::{RemoteFilePath, SftpFileType};
+
+        let dir = TestConfigDir::new("nyaterm-middle-click-path");
+        let mut cx = TestAppContext::single();
+        let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
+        let (app, vcx) = hosted_file_browser(&mut cx, dir.path());
+        let manager = vcx.update(|_, cx| app.read(cx).session.manager_handle());
+        // Read a single line as data so the fixture never evaluates terminal input.
+        let open = |name: &str| {
+            manager
+                .create_local_session(nyaterm_transport::LocalSessionConfig {
+                    shell_path: Some("/bin/sh".into()),
+                    shell_args: vec![
+                        "-c".into(),
+                        r#"IFS= read -r line && printf '%s\n' "$line" > "$1""#.into(),
+                        "reader".into(),
+                        name.into(),
+                    ],
+                    working_dir: Some(dir.path().to_path_buf()),
+                    ..Default::default()
+                })
+                .unwrap()
+                .id
+        };
+        let active = open("active");
+        let peer = open("peer");
+        let mut entries: Vec<_> = (0..3)
+            .map(super::super::tests_support::browser_entry)
+            .collect();
+        entries[1].file_type = SftpFileType::Directory;
+        entries[2].name = "my file".into();
+        entries[2].path = "/remote/my file".into();
+        let selected =
+            std::collections::HashSet::from([entries[0].identity_key(), entries[1].identity_key()]);
+        vcx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                let metadata = app.session.metadata("path-test").unwrap().clone();
+                for id in [&active, &peer] {
+                    app.session.register_session_metadata(id, metadata.clone());
+                }
+                app.session.select_active_session(&active);
+                app.toggle_broadcast_to_all(cx);
+                assert!(app.sync_peer_session_ids(&active).contains(&peer));
+                app.transfer
+                    .replace_browser_entries_for_test(entries.clone());
+                app.transfer
+                    .replace_browser_selection(selected.clone(), Some(entries[0].identity_key()));
+                app.flush_transfer_panel_snapshot(cx);
+            })
+        });
+        draw_path_fixture(vcx);
+        let click = |vcx: &mut VisualTestContext, position| {
+            vcx.simulate_mouse_down(position, MouseButton::Middle, Modifiers::none());
+            vcx.simulate_mouse_up(position, MouseButton::Middle, Modifiers::none());
+            draw_path_fixture(vcx);
+        };
+        let viewport = vcx.debug_bounds("transfer-browser-table-scroll").unwrap();
+        click(
+            vcx,
+            gpui::point(viewport.left() + px(60.), viewport.top() + px(8.)),
+        );
+        click(
+            vcx,
+            gpui::point(viewport.left() + px(60.), viewport.bottom() - px(2.)),
+        );
+        for selector in [
+            "transfer-browser-entry-/remote/my file",
+            "transfer-browser-entry-/remote/entry-0001",
+            "transfer-browser-entry-parent",
+        ] {
+            let row = vcx.debug_bounds(selector).unwrap();
+            click(vcx, gpui::point(row.left() + px(80.), row.center().y));
+        }
+        click(
+            vcx,
+            gpui::point(viewport.left() + px(60.), viewport.bottom() - px(36.)),
+        );
+        vcx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                assert_eq!(app.transfer.browser_view().selected_remote_paths, &selected);
+                let mut settings = app.settings.summary().clone();
+                settings.ui_file_explorer_view_mode = nyaterm_core::TransferBrowserViewMode::Tree;
+                app.settings.replace_summary(settings);
+                let root = RemoteFilePath::new("/");
+                entries[1].path = "/entry-0001".into();
+                app.transfer.seed_tree_listing(
+                    &active,
+                    FileBrowserBackendKind::Local,
+                    root.clone(),
+                    std::sync::Arc::new(vec![entries[1].clone()]),
+                );
+                app.transfer
+                    .reveal_tree_path(&active, FileBrowserBackendKind::Local, root);
+                app.flush_transfer_panel_snapshot(cx);
+            })
+        });
+        draw_path_fixture(vcx);
+        let row = vcx.debug_bounds("transfer-tree-row:/entry-0001").unwrap();
+        click(vcx, row.center());
+        let tree = vcx.debug_bounds("transfer-tree-viewport").unwrap();
+        click(
+            vcx,
+            gpui::point(tree.left() + px(60.), tree.bottom() - px(36.)),
+        );
+
+        for (id, name, expected) in [
+            (
+                &active,
+                "active",
+                "'/remote/my file'/remote/entry-0001//remote/entry-0001/remote",
+            ),
+            (&peer, "peer", ""),
+        ] {
+            manager.write(id, b"END\n").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let path = dir.path().join(name);
+            while !std::fs::metadata(&path).is_ok_and(|m| m.len() > 0) {
+                assert!(Instant::now() < deadline, "PTY reader timed out");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(
+                std::fs::read_to_string(path).unwrap(),
+                format!("{expected}END\n")
+            );
+            let _ = manager.close(id);
+        }
     }
 
     #[test]
@@ -2770,6 +2914,33 @@ mod tests {
     }
 
     #[test]
+    fn queue_follows_submissions_only_at_the_top() {
+        use gpui::{ListAlignment, ListOffset, ListState};
+
+        let scroll = ListState::new(10, ListAlignment::Top, px(100.));
+        super::reset_queue_scroll(&scroll, 15, |i| Some(i + 5));
+        assert_eq!(scroll.logical_scroll_top().item_ix, 0);
+
+        scroll.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(7.),
+        });
+        super::reset_queue_scroll(&scroll, 20, |i| Some(i + 5));
+        assert_eq!(scroll.logical_scroll_top().item_ix, 5);
+        assert_eq!(scroll.logical_scroll_top().offset_in_item, px(7.));
+
+        super::reset_queue_scroll(&scroll, 19, |i| (i != 5).then(|| i - 1));
+        assert_eq!(scroll.logical_scroll_top().item_ix, 5);
+
+        scroll.scroll_to(ListOffset {
+            item_ix: 0,
+            offset_in_item: px(0.),
+        });
+        super::reset_queue_scroll(&scroll, 25, |i| Some(i + 6));
+        assert_eq!(scroll.logical_scroll_top().item_ix, 0);
+    }
+
+    #[test]
     fn ten_thousand_queue_rows_only_build_the_viewport_and_patch_progress_in_place() {
         use crate::models::{TransferJobKind, TransferJobRowSnapshot, TransferJobStatus};
         let dir = TestConfigDir::new("nyaterm-queue-virtualization");
@@ -3305,36 +3476,49 @@ mod tests {
     }
 
     #[test]
-    fn inline_rename_is_compact_focused_selected_and_places_the_cursor_at_the_end() {
+    fn rename_shortcut_shows_and_focuses_inline_input_without_pointer_motion() {
+        use crate::shortcuts::{ShortcutId, ShortcutInvocation};
+
         let test_dir = TestConfigDir::new("nyaterm-transfer-panel");
         let mut cx = TestAppContext::single();
         let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
-        let (app, vcx) = hosted(&mut cx, test_dir.path());
+        let (app, vcx) = hosted_file_browser(&mut cx, test_dir.path());
         let entry = super::super::tests_support::browser_entry(7);
-        let old_path = entry.path.clone();
+        let key = entry.identity_key();
         let initial_name = entry.name.clone();
         let input_id = "transfer.rename./remote/entry-0007";
 
-        vcx.update(|window, cx| {
+        vcx.update(|_, cx| {
             app.update(cx, |app, cx| {
                 app.transfer.replace_browser_entries_for_test(vec![entry]);
-                app.open_transfer_rename_for_path_and_focus(old_path, cx);
+                app.transfer
+                    .replace_browser_selection([key.clone()].into(), Some(key));
+                app.flush_transfer_panel_snapshot(cx);
+            });
+        });
+        draw_path_fixture(vcx);
+        let row = vcx
+            .debug_bounds("transfer-browser-entry-/remote/entry-0007")
+            .expect("selected file row");
+        vcx.simulate_mouse_move(row.center(), None, Modifiers::none());
+        draw_path_fixture(vcx);
+
+        vcx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                assert!(app.execute_shortcut_invocation(
+                    ShortcutInvocation {
+                        id: ShortcutId::RenameFile,
+                        tab_index: None,
+                    },
+                    window,
+                    cx,
+                ));
                 assert!(app.transfer.rename_dialog_is_open());
                 assert!(app.transfer.rename_focus_is_pending());
                 assert!(app.shell.pending_focus_clock_is_armed());
-                app.flush_transfer_panel_snapshot(cx);
-                app.transfer_panel.update(cx, |panel, cx| {
-                    panel
-                        .snapshot
-                        .as_mut()
-                        .expect("transfer snapshot should exist")
-                        .availability = super::super::TransferBrowserAvailability::Browsable;
-                    cx.notify();
-                });
             });
-            _ = window.draw(cx);
         });
-        vcx.run_until_parked();
+        draw_path_fixture(vcx);
 
         vcx.update(|window, cx| {
             assert!(!app.read(cx).transfer.rename_focus_is_pending());

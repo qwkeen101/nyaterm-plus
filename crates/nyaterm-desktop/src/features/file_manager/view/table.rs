@@ -2,14 +2,14 @@ use super::interaction::{
     FileManagerDragPayload, FileManagerDragPreview, accepts_drop, drag_operation,
 };
 use crate::features::file_manager::layout::{COLUMNS, column_key};
-use crate::features::file_manager::pane::PaneId;
+use crate::features::file_manager::pane::{PaneEndpoint, PaneId};
 use crate::features::file_manager::workspace::FileManagerWorkspace;
 use crate::features::transfers::file_open::FileOpenMode;
 use crate::features::transfers::file_operations::FileTransferOperation;
 use crate::theme::ThemePalette;
 use gpui::{
-    AnyElement, Context, CursorStyle, DragMoveEvent, IntoElement, MouseButton, MouseDownEvent,
-    SharedString, div, prelude::*, px, rgb, uniform_list,
+    AnyElement, Context, DragMoveEvent, IntoElement, MouseButton, MouseDownEvent, SharedString,
+    div, prelude::*, px, rgb, uniform_list,
 };
 use nyaterm_files::file_browser::listing::{FileBrowserSortColumn, FileBrowserSortDirection};
 use nyaterm_files::sftp::SftpFileEntry;
@@ -22,6 +22,38 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+fn directory_failure(endpoint: &PaneEndpoint, error: &str, locale: &str) -> String {
+    if matches!(endpoint, PaneEndpoint::Adb(_)) {
+        t!(
+            "android.directoryLoadFailed",
+            locale = locale,
+            error = error
+        )
+        .into_owned()
+    } else {
+        t!(
+            "fileManager.directoryLoadFailed",
+            locale = locale,
+            error = error
+        )
+        .into_owned()
+    }
+}
+
+#[test]
+fn directory_failure_uses_the_display_locale_and_preserves_detail() {
+    crate::preload_i18n().unwrap();
+    let endpoint = PaneEndpoint::Local;
+    assert_eq!(
+        directory_failure(&endpoint, "denied", "en"),
+        "Directory load failed: denied"
+    );
+    assert_eq!(
+        directory_failure(&endpoint, "denied", "zh-CN"),
+        "目录加载失败：denied"
+    );
+}
+
 impl FileManagerWorkspace {
     pub(super) fn pane_view(
         &mut self,
@@ -32,7 +64,11 @@ impl FileManagerWorkspace {
         let entries = self.current_visible(pane, cx);
         let state = self.pane(pane);
         let columns = state.table_columns(self.pane_width(pane) - 2.);
-        let width: f32 = columns.iter().map(|(_, width)| f32::from(*width)).sum();
+        let width = columns
+            .iter()
+            .map(|(_, width)| f32::from(*width))
+            .sum::<f32>()
+            .max(self.pane_width(pane) - 2.);
         let row_height = self.ui_metrics.file_row_height()
             + self.ui_metrics.choose(state.row_height as f32 - 30., 0.);
         let scroll = state.list_scroll.clone();
@@ -46,10 +82,10 @@ impl FileManagerWorkspace {
         let selected = state.selected_paths.len();
         let status = if state.loading {
             format!("{} · {}", t!("fileManager.loading"), state.entries.len())
-        } else if !state.status.is_empty()
-            && state.status != format!("{} item(s)", state.entries.len())
-        {
-            state.status.clone()
+        } else if state.disconnected {
+            t!("fileManager.disconnected").into_owned()
+        } else if let Some(error) = &state.error {
+            directory_failure(&endpoint, error, &rust_i18n::locale())
         } else {
             t!(
                 "fileManager.selectionStatus",
@@ -307,24 +343,44 @@ impl FileManagerWorkspace {
                     this.save_layout(window, cx);
                     cx.notify();
                 }));
+            let resize_id = SharedString::from(format!(
+                "fm-resize-{}-{}",
+                pane.as_str(),
+                column_key(column)
+            ));
+            let resizing = self
+                .column_resize
+                .is_some_and(|(side, active, _, _)| side == pane && active == column);
             label = label.child(
                 div()
-                    .id(SharedString::from(format!(
-                        "fm-resize-{}-{}",
-                        pane.as_str(),
-                        column_key(column)
-                    )))
+                    .id(resize_id.clone())
+                    .group(resize_id.clone())
                     .absolute()
                     .right_0()
                     .top_0()
                     .bottom_0()
-                    .w(px(5.))
-                    .cursor(CursorStyle::ResizeLeftRight)
+                    .w(px(7.))
+                    .cursor_col_resize()
+                    .child(
+                        div()
+                            .absolute()
+                            .right_0()
+                            .top(px(4.))
+                            .bottom(px(4.))
+                            .w(px(1.))
+                            .bg(rgb(if resizing {
+                                palette.primary
+                            } else {
+                                palette.border
+                            }))
+                            .group_hover(resize_id, |line| line.bg(rgb(palette.primary))),
+                    )
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                             this.column_resize =
                                 Some((pane, column, f32::from(event.position.x), width));
+                            cx.notify();
                             cx.stop_propagation();
                         }),
                     )
@@ -401,7 +457,7 @@ impl FileManagerWorkspace {
         let click_entry = entry.clone();
         let press_identity = identity.clone();
         let visible = visible.clone();
-        let width: f32 = columns.iter().map(|(_, width)| f32::from(*width)).sum();
+
         let row_selector = format!("file-manager-row-{}-{}", pane.as_str(), entry.name);
         let row_group = SharedString::from(format!("fm-row-{}-{identity}", pane.as_str()));
         let cut = self.read_app(cx, |app| {
@@ -425,7 +481,7 @@ impl FileManagerWorkspace {
                 "fm-row-{}-{identity}",
                 pane.as_str()
             )))
-            .w(px(width))
+            .w_full()
             .h(px(self.ui_metrics.file_row_height()
                 + self
                     .ui_metrics

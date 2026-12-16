@@ -255,8 +255,16 @@ impl NyaTermApp {
             return;
         }
 
-        if id.starts_with("networktools.") && id.ends_with(".bind") {
-            self.networktools.tftp_draft_mut().bind_address = value.to_string();
+        // The bind-address selector belongs to whichever network tool window
+        // opened it, so the service is taken from the id's namespace.
+        if id.ends_with(".bind")
+            && let Some(rest) = id.strip_prefix("networktools.")
+            && let Some(kind) = nyaterm_transport::networktools::NetworkToolKind::ALL
+                .into_iter()
+                .find(|kind| rest.split('.').next() == Some(kind.log_name()))
+        {
+            self.networktools
+                .set_draft_bind_address(kind, value.to_string());
             cx.notify();
             return;
         }
@@ -361,6 +369,7 @@ impl NyaTermApp {
             return;
         }
         match id {
+            "remote.stats.disk" => self.select_stats_disk(value, cx),
             "remote.stats.network" => self.select_stats_network_interface(value, cx),
             "workspace-layout-titlebar"
             | "workspace-layout-activity"
@@ -548,6 +557,7 @@ impl NyaTermApp {
                 let protocol = match value {
                     "telnet" => TemporaryLinkProtocol::Telnet,
                     "serial" => TemporaryLinkProtocol::Serial,
+                    "adb" => TemporaryLinkProtocol::Adb,
                     "et" => TemporaryLinkProtocol::Et,
                     "mosh" => TemporaryLinkProtocol::Mosh,
                     _ => TemporaryLinkProtocol::Ssh,
@@ -556,6 +566,10 @@ impl NyaTermApp {
             }
             "temporary-link-serial-port" => {
                 self.apply_temporary_serial_port_name(value.to_string(), cx);
+            }
+            "temporary-link-adb-device" => {
+                self.forget_text_inputs("temporary-ssh.link");
+                self.apply_temporary_ssh_link(value.to_string(), cx);
             }
             "serial-prompt.port" => {
                 self.select_serial_prompt_port(value.to_string(), cx);

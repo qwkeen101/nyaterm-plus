@@ -4,12 +4,14 @@
 //! attributed with that service's short name, and each tracing event carries a
 //! `service` field so the shared log can be filtered per service.
 //!
-//! Shared form widgets, identifiers and field rules live under
-//! `common`; each service keeps its layout, rules and save flow under its own
-//! module (`tftp`).
+//! Shared form widgets and identifiers live under `common`. Services own their
+//! field rules and layout, and `save` coordinates persistence and restarts.
 
 mod common;
+mod ftp;
+mod http;
 mod panel;
+mod save;
 mod state;
 mod tftp;
 mod window;
@@ -44,6 +46,20 @@ macro_rules! networktools_log {
                     $($fields)*
                 )
             }
+            NetworkToolKind::Ftp => {
+                tracing::event!(
+                    target: "nyaterm::networktools::ftp",
+                    $level,
+                    $($fields)*
+                )
+            }
+            NetworkToolKind::Http => {
+                tracing::event!(
+                    target: "nyaterm::networktools::http",
+                    $level,
+                    $($fields)*
+                )
+            }
         }
     };
 }
@@ -69,9 +85,11 @@ impl NyaTermApp {
     }
 
     fn drain_networktools_events(&mut self, cx: &mut Context<Self>) {
+        // The worker publishes the corresponding snapshot before each result.
+        // Collect results first so finishing an operation sees that snapshot.
+        let results = self.networktools.take_runtime_results();
         let snapshot_changed = self.networktools.refresh_runtime_snapshot();
         let events = self.networktools.take_events();
-        let results = self.networktools.take_runtime_results();
         let changed = snapshot_changed || !events.is_empty() || !results.is_empty();
         for event in events {
             self.apply_networktools_event(event, cx);
@@ -98,16 +116,14 @@ impl NyaTermApp {
         // Old instances still get lifecycle logs, but cannot mutate the current
         // service's status or transfer rows after a restart.
         let current = self.networktools.accept_event(&event);
+        // Started and Stopped can arrive after a subsequent save failed.
+        // Only the operation result should clear the current error.
         match event {
             NetworkToolEvent::Started {
                 kind,
                 generation,
                 addr,
             } => {
-                let status = self.networktools.status(kind);
-                if current {
-                    self.networktools.set_status_message(kind, status.message);
-                }
                 networktools_log!(
                     kind,
                     tracing::Level::INFO,
@@ -119,10 +135,6 @@ impl NyaTermApp {
                 );
             }
             NetworkToolEvent::Stopped { kind, generation } => {
-                let status = self.networktools.status(kind);
-                if current {
-                    self.networktools.set_status_message(kind, status.message);
-                }
                 networktools_log!(
                     kind,
                     tracing::Level::INFO,
@@ -177,7 +189,7 @@ impl NyaTermApp {
                             "networktools.common.transfer.finished",
                             service = service_label(kind),
                             file = file.clone(),
-                            bytes = bytes
+                            size = panel::format_bytes(bytes)
                         )
                         .to_string();
                         self.notify_background_operation(
@@ -228,6 +240,22 @@ impl NyaTermApp {
                     }
                 }
             }
+            NetworkToolEvent::Request {
+                kind,
+                generation,
+                request,
+            } => {
+                networktools_log!(
+                    kind,
+                    tracing::Level::INFO,
+                    service = kind.log_name(),
+                    generation,
+                    status = request.status,
+                    bytes = request.bytes,
+                    duration_ms = request.duration_ms,
+                    "request"
+                );
+            }
             NetworkToolEvent::Failed {
                 kind,
                 generation,
@@ -270,6 +298,8 @@ impl NyaTermApp {
     ) -> AnyElement {
         match kind {
             NetworkToolKind::Tftp => self.tftp_config_window_view(cx),
+            NetworkToolKind::Ftp => self.ftp_config_window_view(cx),
+            NetworkToolKind::Http => self.http_config_window_view(cx),
         }
     }
 
@@ -281,6 +311,8 @@ impl NyaTermApp {
     ) {
         match kind {
             NetworkToolKind::Tftp => self.save_tftp_config(cx),
+            NetworkToolKind::Ftp => self.save_ftp_config(cx),
+            NetworkToolKind::Http => self.save_http_config(cx),
         }
     }
 }

@@ -3,7 +3,7 @@ use super::{
     lost_mouse_report_release_button, mouse_report_allowed_by_alt,
     mouse_report_encodes_alt, mouse_wheel_bypasses_alt_gate, right_click_reaches_application,
     terminal_cursor_position_changed, terminal_cursor_visible_for_display_offset,
-    terminal_input_latency_active, terminal_key_bytes_for_mode_and_settings,
+    terminal_input_latency_active, terminal_key_bytes_for_mode,
     terminal_live_action_link_enrichment_allowed, terminal_mouse_report_button,
     terminal_option_text_input, terminal_paint_snapshot_for_view,
     terminal_paint_window_snapshot_for_view, terminal_retained_snapshot_matches_view,
@@ -1148,16 +1148,13 @@ fn terminal_session_write_failure_log_escapes_control_text() {
 #[test]
 fn terminal_key_encoding_uses_target_session_mode() {
     let event = key_event("up", None, gpui::Modifiers::default());
-    let normal =
-        terminal_key_bytes_for_mode_and_settings(&event, TerminalKeyMode::default(), false)
-            .unwrap();
-    let application = terminal_key_bytes_for_mode_and_settings(
+    let normal = terminal_key_bytes_for_mode(&event, TerminalKeyMode::default()).unwrap();
+    let application = terminal_key_bytes_for_mode(
         &event,
         TerminalKeyMode {
             application_cursor: true,
             ..TerminalKeyMode::default()
         },
-        false,
     )
     .unwrap();
 
@@ -1170,8 +1167,7 @@ fn terminal_key_encoding_sends_plain_tab_to_pty() {
     let event = key_event("tab", None, gpui::Modifiers::default());
 
     assert_eq!(
-        terminal_key_bytes_for_mode_and_settings(&event, TerminalKeyMode::default(), false)
-            .unwrap(),
+        terminal_key_bytes_for_mode(&event, TerminalKeyMode::default()).unwrap(),
         b"\t".to_vec()
     );
 }
@@ -1188,14 +1184,20 @@ fn terminal_key_encoding_sends_shift_tab_to_pty() {
     );
 
     assert_eq!(
-        terminal_key_bytes_for_mode_and_settings(&event, TerminalKeyMode::default(), false)
-            .unwrap(),
+        terminal_key_bytes_for_mode(&event, TerminalKeyMode::default()).unwrap(),
         b"\x1b[Z".to_vec()
     );
 }
 
+fn meta_mode() -> TerminalKeyMode {
+    TerminalKeyMode {
+        alt_as_meta: true,
+        ..TerminalKeyMode::default()
+    }
+}
+
 #[test]
-fn terminal_key_encoding_keeps_alt_meta_setting_outside_mode() {
+fn terminal_key_encoding_follows_alt_meta_setting() {
     let event = key_event(
         "x",
         Some("x"),
@@ -1206,14 +1208,10 @@ fn terminal_key_encoding_keeps_alt_meta_setting_outside_mode() {
     );
 
     assert_eq!(
-        terminal_key_bytes_for_mode_and_settings(&event, TerminalKeyMode::default(), true,)
-            .unwrap(),
+        terminal_key_bytes_for_mode(&event, meta_mode()).unwrap(),
         b"\x1bx".to_vec()
     );
-    assert!(
-        terminal_key_bytes_for_mode_and_settings(&event, TerminalKeyMode::default(), false,)
-            .is_none()
-    );
+    assert!(terminal_key_bytes_for_mode(&event, TerminalKeyMode::default()).is_none());
 }
 
 #[test]
@@ -1230,7 +1228,7 @@ fn terminal_key_encoding_uses_layout_key_for_option_meta_shortcuts() {
         let event = key_event(key, key_char, gpui::Modifiers::alt());
 
         assert_eq!(
-            terminal_key_bytes_for_mode_and_settings(&event, TerminalKeyMode::default(), true),
+            terminal_key_bytes_for_mode(&event, meta_mode()),
             Some(expected.as_bytes().to_vec()),
             "Option+{key}"
         );
@@ -1256,7 +1254,7 @@ fn terminal_key_encoding_preserves_shift_and_layout_characters_for_meta() {
         );
 
         assert_eq!(
-            terminal_key_bytes_for_mode_and_settings(&event, TerminalKeyMode::default(), true),
+            terminal_key_bytes_for_mode(&event, meta_mode()),
             Some(expected.as_bytes().to_vec())
         );
     }
@@ -1267,21 +1265,21 @@ fn terminal_key_encoding_preserves_protocol_sequences_with_meta_enabled() {
     let event = key_event("b", Some("∫"), gpui::Modifiers::alt());
     let mode = TerminalKeyMode {
         kitty_keyboard_disambiguate: true,
-        ..TerminalKeyMode::default()
+        ..meta_mode()
     };
     assert_eq!(
-        terminal_key_bytes_for_mode_and_settings(&event, mode, true),
+        terminal_key_bytes_for_mode(&event, mode),
         Some(b"\x1b[98;3u".to_vec())
     );
 
     for (key, key_char, expected) in [
-        ("left", None, b"\x1b[1;3D".as_slice()),
+        ("left", None, b"\x1bb".as_slice()),
         ("backspace", None, b"\x1b\x7f".as_slice()),
         ("tab", Some("\t"), b"\x1b\t".as_slice()),
     ] {
         let event = key_event(key, key_char, gpui::Modifiers::alt());
         assert_eq!(
-            terminal_key_bytes_for_mode_and_settings(&event, TerminalKeyMode::default(), true),
+            terminal_key_bytes_for_mode(&event, meta_mode()),
             Some(expected.to_vec())
         );
     }
@@ -1292,7 +1290,7 @@ fn terminal_key_encoding_reserves_option_word_keys_for_macos_text_with_meta_disa
     for (key, key_char) in [("b", "∫"), ("f", "ƒ"), ("d", "∂")] {
         let event = key_event(key, Some(key_char), gpui::Modifiers::alt());
         assert_eq!(
-            terminal_key_bytes_for_mode_and_settings(&event, TerminalKeyMode::default(), false),
+            terminal_key_bytes_for_mode(&event, TerminalKeyMode::default()),
             if cfg!(target_os = "macos") {
                 None
             } else {
@@ -1301,10 +1299,7 @@ fn terminal_key_encoding_reserves_option_word_keys_for_macos_text_with_meta_disa
         );
     }
     let event = key_event(".", Some("≥"), gpui::Modifiers::alt());
-    assert!(
-        terminal_key_bytes_for_mode_and_settings(&event, TerminalKeyMode::default(), false)
-            .is_none()
-    );
+    assert!(terminal_key_bytes_for_mode(&event, TerminalKeyMode::default()).is_none());
 }
 
 #[test]
@@ -1551,16 +1546,14 @@ fn telnet_gpui_enter_submits_locally_edited_text_in_the_session_charset() {
     let mut cx = TestAppContext::single();
     let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
     let app = app_with_visible_local_session(&mut cx, root.path(), "fixture");
-    let enter = terminal_key_bytes_for_mode_and_settings(
+    let enter = terminal_key_bytes_for_mode(
         &key_event("enter", None, gpui::Modifiers::default()),
         TerminalKeyMode::default(),
-        false,
     )
     .unwrap();
-    let backspace = terminal_key_bytes_for_mode_and_settings(
+    let backspace = terminal_key_bytes_for_mode(
         &key_event("backspace", None, gpui::Modifiers::default()),
         TerminalKeyMode::default(),
-        false,
     )
     .unwrap();
     assert_eq!(enter, b"\r");
@@ -1662,7 +1655,7 @@ fn reconnect_drops_old_enter_release_and_repeat_even_after_new_kitty_negotiation
             app.terminal_key_bytes_for_event_for_session(Some(&id), &press),
             Some(b"\r".to_vec())
         );
-        assert!(!app.send_terminal_key_release_event(&release, cx));
+        assert!(!app.send_terminal_key_release_event(&release, gpui::Capslock::default(), cx));
         for require_alt in [false, true] {
             let mut settings = app.settings.summary().clone();
             settings.interaction_mouse_events_require_alt = require_alt;
@@ -1689,12 +1682,12 @@ fn reconnect_drops_old_enter_release_and_repeat_even_after_new_kitty_negotiation
         view.protocol_state = TerminalProtocolState::from_screen(&view.screen);
         let mut repeat = press.clone();
         repeat.is_held = true;
-        assert!(!app.send_terminal_key_event(&repeat, false, cx));
-        assert!(!app.send_terminal_key_release_event(&release, cx));
-        assert!(app.send_terminal_key_event(&press, false, cx));
-        assert!(app.send_terminal_key_release_event(&release, cx));
+        assert!(!app.send_terminal_key_event(&repeat, gpui::Capslock::default(), false, cx));
+        assert!(!app.send_terminal_key_release_event(&release, gpui::Capslock::default(), cx));
+        assert!(app.send_terminal_key_event(&press, gpui::Capslock::default(), false, cx));
+        assert!(app.send_terminal_key_release_event(&release, gpui::Capslock::default(), cx));
         // A duplicate or unrelated release must not be written either.
-        assert!(!app.send_terminal_key_release_event(&release, cx));
+        assert!(!app.send_terminal_key_release_event(&release, gpui::Capslock::default(), cx));
         app.write_session_protocol_response(&id, b"END").unwrap();
     });
     let expected = b"\x1b[13;1:1u\x1b[13;1:3uEND";

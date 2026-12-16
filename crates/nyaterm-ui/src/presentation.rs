@@ -1,6 +1,9 @@
 //! Stateless presentation helpers. Applications supply labels and actions.
 pub mod actions;
+mod fitted_menu;
 pub mod forms;
+pub use fitted_menu::FittedMenuRows;
+use fitted_menu::{ICON_SLOT, ITEM_GAP, ITEM_ICON, ITEM_TEXT};
 use gpui::{
     AnyElement, App, ClickEvent, FontWeight, IntoElement, SharedString, TextOverflow, Window, div,
     prelude::*, px, rgb, svg,
@@ -208,6 +211,26 @@ pub fn menu_item(
     menu_item_with_shortcut_inner(palette, id, label, None, icon_path, enabled, on_click)
 }
 
+pub fn menu_item_single_line(
+    palette: ThemePalette,
+    id: impl Into<String>,
+    label: impl Into<String>,
+    icon_path: Option<&'static str>,
+    enabled: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    menu_item_body(
+        palette,
+        id.into(),
+        label.into().into(),
+        None,
+        icon_path,
+        enabled,
+        true,
+    )
+    .when(enabled, |this| this.on_click(on_click))
+}
+
 pub fn menu_item_with_shortcut(
     palette: ThemePalette,
     id: impl Into<String>,
@@ -240,10 +263,11 @@ fn menu_item_with_shortcut_inner(
     menu_item_body(
         palette,
         id.into(),
-        label.into(),
+        label.into().into(),
         shortcut,
         icon_path,
         enabled,
+        false,
     )
     .when(enabled, |this| this.on_click(on_click))
 }
@@ -253,10 +277,11 @@ fn menu_item_with_shortcut_inner(
 fn menu_item_body(
     palette: ThemePalette,
     id: String,
-    label: String,
+    label: SharedString,
     shortcut: Option<String>,
     icon_path: Option<&'static str>,
     enabled: bool,
+    single_line: bool,
 ) -> gpui::Stateful<gpui::Div> {
     let text_color = rgb(palette.text);
     let icon_color = rgb(palette.text_muted);
@@ -265,12 +290,12 @@ fn menu_item_body(
         .debug_selector(move || id.clone())
         .h(px(28.))
         .flex_none()
-        .px_2()
+        .px(ITEM_GAP)
         .flex()
         .items_center()
-        .gap_2()
+        .gap(ITEM_GAP)
         .rounded_sm()
-        .text_size(px(12.))
+        .text_size(ITEM_TEXT)
         .text_color(text_color)
         .opacity(if enabled { 1. } else { 0.5 })
         .when(enabled, |this| {
@@ -280,15 +305,21 @@ fn menu_item_body(
         .when_some(icon_path, |this, icon_path| {
             this.child(
                 div()
-                    .w(px(24.))
+                    .w(ICON_SLOT)
                     .h_full()
                     .flex_none()
                     .flex()
                     .items_center()
-                    .child(svg().size(px(16.)).path(icon_path).text_color(icon_color)),
+                    .child(svg().size(ITEM_ICON).path(icon_path).text_color(icon_color)),
             )
         })
-        .child(div().min_w_0().flex_1().child(label))
+        .child(
+            div()
+                .min_w_0()
+                .flex_1()
+                .when(single_line, |label| label.truncate())
+                .child(label),
+        )
         .when_some(shortcut, |this, shortcut| {
             this.child(
                 div()

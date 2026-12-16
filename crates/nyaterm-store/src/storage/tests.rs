@@ -1315,6 +1315,36 @@ fn sync_snapshot_preserves_local_secrets_history_device_settings_and_unknown_fie
 }
 
 #[test]
+fn prepared_import_rejects_non_files_oversize_cancelled_and_corrupt_sources() {
+    let dir = TestTempDir::new("nyaterm-import-read");
+    std::fs::create_dir_all(dir.path()).unwrap();
+    let path = dir.path().join("backup.nya");
+    let read = |path, cancelled| {
+        crate::PreparedPortableImport::read(path, "fixture".to_string().into(), || cancelled)
+    };
+    assert!(matches!(
+        read(dir.path().to_path_buf(), false),
+        Err(StorageError::ConfigBackupNotFile { .. })
+    ));
+    let file = std::fs::File::create(&path).unwrap();
+    file.set_len(66 * 1024 * 1024).unwrap();
+    assert!(matches!(
+        read(path.clone(), false),
+        Err(StorageError::InvalidData(_))
+    ));
+    drop(file);
+    std::fs::write(&path, b"not a backup").unwrap();
+    assert!(matches!(
+        read(path.clone(), true),
+        Err(StorageError::ConfigBackupRead(_))
+    ));
+    assert!(matches!(
+        read(path, false),
+        Err(StorageError::PortableSnapshot(_))
+    ));
+}
+
+#[test]
 fn encrypted_portable_snapshot_requires_master_password() {
     let source_dir = unique_temp_dir("portable-encrypted-source");
     let target_dir = unique_temp_dir("portable-encrypted-target");
@@ -1437,8 +1467,17 @@ fn encrypted_portable_snapshot_requires_master_password() {
     assert_eq!(preserved.connections[0].name, "Keep");
 
     let target_store = ConnectionStore::open(&target_dir).expect("open target store");
+    let prepared = crate::PreparedPortableImport::read(
+        snapshot_path.clone(),
+        "secret".to_owned().into(),
+        || false,
+    )
+    .expect("prepare encrypted snapshot");
+    target_store
+        .export_encrypted_portable_snapshot_from_open_store(&snapshot_path, "other", "1", "secret")
+        .expect("replace source with a different valid snapshot");
     let import = target_store
-        .import_encrypted_portable_snapshot_into_open_store(&snapshot_path, "secret")
+        .apply_prepared_portable_import(&prepared)
         .expect("import encrypted snapshot into open store");
     let imported = target_store.load_sessions().expect("load imported");
     assert_eq!(imported.connections[0].name, "Encrypted Snapshot");
@@ -3276,6 +3315,31 @@ fn corrupt_remote_file_backend_cache_is_not_overwritten() {
             .is_err()
     );
 
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn terminal_spacing_preserves_legacy_layout_and_round_trips_signed_values() {
+    let dir = unique_temp_dir("terminal-spacing");
+    let store = ConnectionStore::open(&dir).unwrap();
+    store
+        .save_settings_value(&serde_json::json!({
+            "appearance": {"font_size":14, "future_option":42}
+        }))
+        .unwrap();
+    let mut summary = store.load_app_settings_summary().unwrap();
+    assert_eq!(summary.terminal_line_height_percent, 100);
+    assert_eq!(summary.terminal_letter_spacing_tenths, 0);
+    summary.terminal_line_height_percent = 120;
+    summary.terminal_letter_spacing_tenths = -5;
+    store.save_appearance_settings(&summary).unwrap();
+    let loaded = store.load_app_settings_summary().unwrap();
+    assert_eq!(loaded.terminal_line_height_percent, 120);
+    assert_eq!(loaded.terminal_letter_spacing_tenths, -5);
+    let raw = store.load_settings_value().unwrap();
+    assert_eq!(raw["appearance"]["future_option"], 42);
+    assert_eq!(raw["appearance"]["line_height_percent"], 120);
+    assert_eq!(raw["appearance"]["letter_spacing_tenths"], -5);
     std::fs::remove_dir_all(dir).ok();
 }
 
@@ -10209,6 +10273,29 @@ fn networktools_settings_round_trip_preserves_unknown_subtree_keys() {
 }
 
 #[test]
+fn networktools_separate_service_saves_merge_stale_drafts_and_keep_unknown_fields() {
+    let dir = unique_temp_dir("networktools-interleaved");
+    let store = ConnectionStore::open(&dir).unwrap();
+    let mut raw = store.load_settings_value().unwrap();
+    raw["networktools"] = serde_json::json!({"ftp":{"future":true},"http":{"future":42}});
+    store.save_settings_value(&raw).unwrap();
+    let mut drafts = store.load_networktools_settings().unwrap();
+    drafts.ftp.port = 2121;
+    drafts.http.port = 8081;
+    store
+        .update_networktools_settings(|settings| settings.ftp = drafts.ftp)
+        .unwrap();
+    store
+        .update_networktools_settings(|settings| settings.http = drafts.http)
+        .unwrap();
+    let saved = store.load_settings_value().unwrap();
+    assert_eq!(saved["networktools"]["ftp"]["port"], 2121);
+    assert_eq!(saved["networktools"]["http"]["port"], 8081);
+    assert_eq!(saved["networktools"]["ftp"]["future"], true);
+    assert_eq!(saved["networktools"]["http"]["future"], 42);
+}
+
+#[test]
 fn networktools_settings_default_when_absent() {
     let dir = unique_temp_dir("networktools-settings-default");
     let store = ConnectionStore::open(&dir).unwrap();
@@ -10243,6 +10330,9 @@ fn unsupported_networktools_documents_are_not_replaced_when_saving_defaults() {
     for unsupported in [
         serde_json::json!(["future format"]),
         serde_json::json!({"tftp": ["future format"], "future_service": 8}),
+        serde_json::json!({"ftp": ["future format"]}),
+        serde_json::json!({"http": "unsupported"}),
+        serde_json::json!({"ftp": {"port": "unsupported"}}),
     ] {
         let mut raw = store.load_settings_value().unwrap();
         raw["networktools"] = unsupported;
