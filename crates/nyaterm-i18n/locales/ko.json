@@ -290,7 +290,7 @@
     "diagnosticsExported": "진단 정보를 %{path}에 내보냈습니다",
     "diagnosticsExportFailed": "진단 정보 내보내기 실패: %{error}",
     "loadingData": "NyaTerm Plus 데이터 불러오는 중…",
-    "dataLoadFailed": "NyaTerm Plus Plus가 데이터를 불러오지 못했습니다"
+    "dataLoadFailed": "NyaTerm Plus가 데이터를 불러오지 못했습니다"
   },
   "documentEditor": {
     "fold": "커서 위치 접기",
