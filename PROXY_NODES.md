@@ -30,6 +30,10 @@ NyaTerm Plus 自有功能，上游 nyakang/nyaterm 没有。最初在 `3444ec2dc
 - **更新只刷新已保存的节点**：未勾选的节点永远不会被拉入代理列表；订阅里已下线的节点会保留并提示。
 - **删除订阅不删节点**：已保存的节点转为独立代理继续可用。
 - 可设置默认保存分类。
+- **自动更新**：每个订阅可以设自动更新间隔（1–720 小时，留空表示关闭）。到时间后在后台刷新已保存的节点，规则和手动点「更新」一样，新节点仍要手动勾选。
+  - 后台更新不改状态栏，也不弹窗。失败时只在订阅卡片上显示「上次更新失败：原因」，下次成功后自动消失；失败后最多 30 分钟重试一次（间隔更短时按间隔）。
+  - 节点没有变化时只记录更新时间，不改写代理列表，不会因为例行检查触发云同步。
+  - 多个窗口时由控制器统一排期，同一订阅只会被一个窗口更新；每分钟检查一次是否到期。
 
 ## 延迟测试
 
@@ -56,7 +60,7 @@ NyaTerm Plus 自有功能，上游 nyakang/nyaterm 没有。最初在 `3444ec2dc
 
 - 订阅链接、Hysteria2 混淆密码使用主密钥加密保存（`PROXY_SECRET_PREFIX` 前缀）。
 - Reality 公钥 / Short ID、混淆密码、订阅链接在调试输出中显示为 `<redacted>`；订阅拉取出错时只报主机名，不泄露完整链接。
-- 新字段全部可选，旧数据照常读取。订阅保存在设置文档 `settings/doc/proxy-subscriptions`。
+- 新字段全部可选，旧数据照常读取。订阅保存在设置文档 `settings/doc/proxy-subscriptions`，其中 `auto_update_hours`（自动更新间隔）和 `last_update_error`（上次失败原因）为可选字段。
 
 ## 打包
 
@@ -76,6 +80,7 @@ NyaTerm Plus 自有功能，上游 nyakang/nyaterm 没有。最初在 `3444ec2dc
 | SSH 接入 | `crates/nyaterm-transport/src/ssh_connection.rs` |
 | Telnet / Raw TCP 接入 | `crates/nyaterm-transport/src/network_route.rs` |
 | 订阅与测速的界面逻辑 | `crates/nyaterm-desktop/src/features/tunnels/tunnel_runtime/subscriptions.rs` |
+| 订阅自动更新排期（进程级） | `crates/nyaterm-desktop/src/app_shell/controller/proxy_subscriptions.rs` |
 | 代理编辑与列表界面 | `crates/nyaterm-desktop/src/features/pages/tunnels/proxy/` |
 | 加密存储 | `crates/nyaterm-store/src/storage/mod.rs`、`portable.rs` |
 | 打包 | `scripts/release/prepare_singbox.py`、`singbox-package.json`、`package_native.py` |

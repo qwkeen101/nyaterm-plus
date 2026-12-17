@@ -282,6 +282,14 @@ pub struct ProxySubscription {
     pub last_updated_at: Option<i64>,
     #[serde(default)]
     pub last_fetched_count: usize,
+    /// Hours between background refreshes of the saved nodes; `None` keeps the
+    /// subscription manual. A refresh never imports nodes the user did not pick.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_update_hours: Option<u32>,
+    /// Why the most recent update failed, cleared by the next success. Stored
+    /// with the subscription so every window, and the next launch, can show it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_update_error: Option<String>,
 }
 
 impl std::fmt::Debug for ProxySubscription {
@@ -294,6 +302,8 @@ impl std::fmt::Debug for ProxySubscription {
             .field("group_id", &self.group_id)
             .field("last_updated_at", &self.last_updated_at)
             .field("last_fetched_count", &self.last_fetched_count)
+            .field("auto_update_hours", &self.auto_update_hours)
+            .field("last_update_error", &self.last_update_error)
             .finish()
     }
 }
@@ -307,6 +317,8 @@ impl Default for ProxySubscription {
             group_id: None,
             last_updated_at: None,
             last_fetched_count: 0,
+            auto_update_hours: None,
+            last_update_error: None,
         }
     }
 }

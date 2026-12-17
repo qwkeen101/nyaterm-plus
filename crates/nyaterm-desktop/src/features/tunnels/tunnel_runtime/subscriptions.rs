@@ -5,7 +5,8 @@ use futures::StreamExt as _;
 use futures::channel::mpsc::unbounded;
 use gpui::{Context, Window};
 use nyaterm_core::proxy_nodes::{
-    apply_subscription_selection, parse_subscription_content, sync_saved_subscription_nodes,
+    ParsedProxyNode, apply_subscription_selection, parse_subscription_auto_update_hours,
+    parse_subscription_content, subscription_auto_update_due, sync_saved_subscription_nodes,
 };
 use nyaterm_core::{ProxySubscription, uuid};
 use nyaterm_store::StoreDomain;
@@ -20,6 +21,14 @@ use crate::features::view_widgets::dialogs::FormSaveCompletion;
 use crate::models::{ProxyLatencyState, ProxySubscriptionDialogState};
 
 const PROXY_LATENCY_TIMEOUT: Duration = Duration::from_secs(6);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SubscriptionUpdateTrigger {
+    /// The card's refresh button: progress and results go to the status bar.
+    Manual,
+    /// The background schedule: silent, failures stay on the card.
+    Automatic,
+}
 
 fn now_unix_secs() -> i64 {
     SystemTime::now()
@@ -49,9 +58,16 @@ impl NyaTermApp {
             .map(|id| self.tunnel_state.saved_node_keys_for_subscription(id))
             .unwrap_or_default();
 
-        let (name, existing_url, group_id) = match existing {
-            Some(sub) => (sub.name, Some(sub.url), sub.group_id),
-            None => (String::new(), None, None),
+        let (name, existing_url, group_id, auto_update_hours) = match existing {
+            Some(sub) => (
+                sub.name,
+                Some(sub.url),
+                sub.group_id,
+                sub.auto_update_hours
+                    .map(|hours| hours.to_string())
+                    .unwrap_or_default(),
+            ),
+            None => (String::new(), None, None, String::new()),
         };
 
         self.tunnel_state
@@ -61,6 +77,7 @@ impl NyaTermApp {
                 url: nyaterm_core::SecretString::default(),
                 existing_url,
                 group_id,
+                auto_update_hours,
                 search: String::new(),
                 fetched_nodes: Vec::new(),
                 skipped_unsupported: 0,
@@ -118,6 +135,7 @@ impl NyaTermApp {
         match field {
             "name" => dialog.name = text,
             "url" => dialog.url = text.into(),
+            "auto-update" => dialog.auto_update_hours = text,
             "search" => dialog.search = text,
             _ => return,
         }
@@ -303,6 +321,14 @@ impl NyaTermApp {
             cx.notify();
             return false;
         };
+        let Ok(auto_update_hours) = parse_subscription_auto_update_hours(&dialog.auto_update_hours)
+        else {
+            if let Some(active) = self.tunnel_state.subscription_dialog_mut() {
+                active.error = Some(t!("network.subscriptionAutoUpdateInvalid").to_string());
+            }
+            cx.notify();
+            return false;
+        };
 
         let existing_sub = dialog.id.as_deref().and_then(|id| {
             self.tunnel_state
@@ -334,6 +360,15 @@ impl NyaTermApp {
                     .as_ref()
                     .map(|sub| sub.last_fetched_count)
                     .unwrap_or(0)
+            },
+            auto_update_hours,
+            // A successful fetch in the dialog supersedes an earlier failure.
+            last_update_error: if dialog.fetched {
+                None
+            } else {
+                existing_sub
+                    .as_ref()
+                    .and_then(|sub| sub.last_update_error.clone())
             },
         };
 
@@ -423,6 +458,42 @@ impl NyaTermApp {
         subscription_id: String,
         cx: &mut Context<Self>,
     ) {
+        self.update_proxy_subscription(subscription_id, SubscriptionUpdateTrigger::Manual, cx);
+    }
+
+    /// Subscriptions whose background refresh is due at `now` (Unix seconds).
+    /// `attempts` is the process-wide record of automatic attempts, kept by the
+    /// desktop controller because every window holds its own catalog copy.
+    pub(crate) fn due_proxy_subscription_auto_updates(
+        &self,
+        attempts: &HashMap<String, i64>,
+        now: i64,
+    ) -> Vec<String> {
+        self.tunnel_state
+            .proxy_subscriptions()
+            .iter()
+            .filter(|sub| !self.tunnel_state.is_subscription_syncing(&sub.id))
+            .filter(|sub| subscription_auto_update_due(sub, attempts.get(&sub.id).copied(), now))
+            .map(|sub| sub.id.clone())
+            .collect()
+    }
+
+    /// The same update as the card's refresh button, but it leaves the status
+    /// bar alone: a failure is shown only on the subscription card.
+    pub(crate) fn start_proxy_subscription_auto_update(
+        &mut self,
+        subscription_id: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.update_proxy_subscription(subscription_id, SubscriptionUpdateTrigger::Automatic, cx);
+    }
+
+    fn update_proxy_subscription(
+        &mut self,
+        subscription_id: String,
+        trigger: SubscriptionUpdateTrigger,
+        cx: &mut Context<Self>,
+    ) {
         let Some(subscription) = self
             .tunnel_state
             .proxy_subscriptions()
@@ -435,10 +506,14 @@ impl NyaTermApp {
         if !self.tunnel_state.begin_subscription_sync(&subscription_id) {
             return;
         }
+        let manual = trigger == SubscriptionUpdateTrigger::Manual;
         let target_url = subscription.url.expose_secret().to_string();
         let sub_name = subscription.name.clone();
-        self.shell
-            .set_status(t!("network.subscriptionUpdating", name = sub_name.clone()).to_string());
+        if manual {
+            self.shell.set_status(
+                t!("network.subscriptionUpdating", name = sub_name.clone()).to_string(),
+            );
+        }
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -452,98 +527,180 @@ impl NyaTermApp {
 
             let _ = this.update(cx, |app, cx| {
                 match fetched {
-                    Ok(parsed) => {
-                        let outcome = sync_saved_subscription_nodes(
-                            app.tunnel_state.proxies(),
-                            &subscription_id,
-                            &parsed.nodes,
-                        );
-                        let mut updated_sub = subscription.clone();
-                        updated_sub.last_updated_at = Some(now_unix_secs());
-                        updated_sub.last_fetched_count = parsed.nodes.len();
-                        let next_subs = app
-                            .tunnel_state
-                            .proxy_subscriptions_with_upsert(updated_sub);
-                        let next_proxies = outcome.proxies;
-                        let summary = if outcome.missing_names.is_empty() {
-                            t!(
-                                "network.subscriptionSynced",
-                                name = sub_name.clone(),
-                                updated = outcome.updated_count,
-                                unchanged = outcome.unchanged_count,
-                                skipped = outcome.skipped_unselected
-                            )
-                            .to_string()
-                        } else {
-                            t!(
-                                "network.subscriptionSyncedWithMissing",
-                                name = sub_name.clone(),
-                                updated = outcome.updated_count,
-                                missing = outcome.missing_names.len(),
-                                skipped = outcome.skipped_unselected
-                            )
-                            .to_string()
-                        };
-
-                        let persisted_subs = next_subs.clone();
-                        let persisted_proxies = next_proxies.clone();
-                        let finish_id = subscription_id.clone();
-                        let submitted = app.submit_store_request(
-                            0,
-                            nyaterm_store::store_mutation(StoreDomain::Tunnels, move |store| {
-                                store.replace_proxy_subscriptions(&persisted_subs)?;
-                                store.replace_proxies(&persisted_proxies)
-                            }),
-                            move |this, event, cx| {
-                                this.tunnel_state.finish_subscription_sync(&finish_id);
-                                match event.outcome {
-                                    Ok(()) => {
-                                        this.tunnel_state.commit_proxies_and_subscriptions(
-                                            next_proxies,
-                                            next_subs,
-                                        );
-                                        this.shell.set_status(summary);
-                                        this.settings.update_store_status(
-                                            this.shell.status().to_string(),
-                                            true,
-                                        );
-                                    }
-                                    Err(error) => {
-                                        this.shell.set_status(format!(
-                                            "failed to save updated subscription nodes: {error}"
-                                        ));
-                                        this.settings.update_store_status(
-                                            this.shell.status().to_string(),
-                                            false,
-                                        );
-                                    }
-                                }
-                                cx.notify();
-                            },
-                            cx,
-                        );
-                        if !submitted {
-                            app.tunnel_state.finish_subscription_sync(&subscription_id);
-                        }
-                    }
-                    Err(error) => {
-                        app.tunnel_state.finish_subscription_sync(&subscription_id);
-                        app.shell.set_status(
-                            t!(
-                                "network.subscriptionUpdateFailed",
-                                name = sub_name,
-                                error = error.to_string()
-                            )
-                            .to_string(),
-                        );
-                        app.settings
-                            .update_store_status(app.shell.status().to_string(), false);
-                    }
+                    Ok(parsed) => app.save_proxy_subscription_update(
+                        subscription_id,
+                        sub_name,
+                        parsed.nodes,
+                        manual,
+                        cx,
+                    ),
+                    Err(error) => app.record_proxy_subscription_update_failure(
+                        subscription_id,
+                        sub_name,
+                        error.to_string(),
+                        manual,
+                        cx,
+                    ),
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn save_proxy_subscription_update(
+        &mut self,
+        subscription_id: String,
+        sub_name: String,
+        fetched_nodes: Vec<ParsedProxyNode>,
+        manual: bool,
+        cx: &mut Context<Self>,
+    ) {
+        // Re-read the subscription: it may have been edited or deleted while the
+        // fetch was in flight.
+        let Some(mut updated_sub) = self
+            .tunnel_state
+            .proxy_subscriptions()
+            .iter()
+            .find(|sub| sub.id == subscription_id)
+            .cloned()
+        else {
+            self.tunnel_state.finish_subscription_sync(&subscription_id);
+            return;
+        };
+        let outcome = sync_saved_subscription_nodes(
+            self.tunnel_state.proxies(),
+            &subscription_id,
+            &fetched_nodes,
+        );
+        updated_sub.last_updated_at = Some(now_unix_secs());
+        updated_sub.last_fetched_count = fetched_nodes.len();
+        updated_sub.last_update_error = None;
+        let next_subs = self
+            .tunnel_state
+            .proxy_subscriptions_with_upsert(updated_sub);
+        // Leave the proxy catalog untouched when no node changed, so a routine
+        // background check is not recorded as a configuration change.
+        let next_proxies = (outcome.proxies.as_slice() != self.tunnel_state.proxies())
+            .then_some(outcome.proxies);
+        let summary = manual.then(|| {
+            if outcome.missing_names.is_empty() {
+                t!(
+                    "network.subscriptionSynced",
+                    name = sub_name.clone(),
+                    updated = outcome.updated_count,
+                    unchanged = outcome.unchanged_count,
+                    skipped = outcome.skipped_unselected
+                )
+                .to_string()
+            } else {
+                t!(
+                    "network.subscriptionSyncedWithMissing",
+                    name = sub_name.clone(),
+                    updated = outcome.updated_count,
+                    missing = outcome.missing_names.len(),
+                    skipped = outcome.skipped_unselected
+                )
+                .to_string()
+            }
+        });
+
+        let persisted_subs = next_subs.clone();
+        let persisted_proxies = next_proxies.clone();
+        let finish_id = subscription_id.clone();
+        let submitted = self.submit_store_request(
+            0,
+            nyaterm_store::store_mutation(StoreDomain::Tunnels, move |store| {
+                store.replace_proxy_subscriptions(&persisted_subs)?;
+                if let Some(ref proxies) = persisted_proxies {
+                    store.replace_proxies(proxies)?;
+                }
+                Ok(())
+            }),
+            move |this, event, cx| {
+                this.tunnel_state.finish_subscription_sync(&finish_id);
+                match event.outcome {
+                    Ok(()) => {
+                        if let Some(proxies) = next_proxies {
+                            this.tunnel_state
+                                .commit_proxies_and_subscriptions(proxies, next_subs);
+                        } else {
+                            this.tunnel_state.commit_proxy_subscriptions(next_subs);
+                        }
+                        if let Some(summary) = summary {
+                            this.shell.set_status(summary);
+                            this.settings
+                                .update_store_status(this.shell.status().to_string(), true);
+                        }
+                    }
+                    Err(error) => {
+                        this.shell.set_status(format!(
+                            "failed to save updated subscription nodes: {error}"
+                        ));
+                        this.settings
+                            .update_store_status(this.shell.status().to_string(), false);
+                    }
+                }
+                cx.notify();
+            },
+            cx,
+        );
+        if !submitted {
+            self.tunnel_state.finish_subscription_sync(&subscription_id);
+        }
+    }
+
+    fn record_proxy_subscription_update_failure(
+        &mut self,
+        subscription_id: String,
+        sub_name: String,
+        error: String,
+        manual: bool,
+        cx: &mut Context<Self>,
+    ) {
+        self.tunnel_state.finish_subscription_sync(&subscription_id);
+        if manual {
+            self.shell.set_status(
+                t!(
+                    "network.subscriptionUpdateFailed",
+                    name = sub_name,
+                    error = error.clone()
+                )
+                .to_string(),
+            );
+            self.settings
+                .update_store_status(self.shell.status().to_string(), false);
+        }
+        // Keep the reason with the subscription so its card shows it in every
+        // window; repeated identical failures need no further write.
+        let Some(mut failed) = self
+            .tunnel_state
+            .proxy_subscriptions()
+            .iter()
+            .find(|sub| sub.id == subscription_id)
+            .cloned()
+        else {
+            return;
+        };
+        if failed.last_update_error.as_deref() == Some(error.as_str()) {
+            return;
+        }
+        failed.last_update_error = Some(error);
+        let next_subs = self.tunnel_state.proxy_subscriptions_with_upsert(failed);
+        let persisted_subs = next_subs.clone();
+        self.submit_store_request(
+            0,
+            nyaterm_store::store_mutation(StoreDomain::Tunnels, move |store| {
+                store.replace_proxy_subscriptions(&persisted_subs)
+            }),
+            move |this, event, cx| {
+                if event.outcome.is_ok() {
+                    this.tunnel_state.commit_proxy_subscriptions(next_subs);
+                    cx.notify();
+                }
+            },
+            cx,
+        );
     }
 
     pub(in crate::features) fn open_proxy_subscription_delete_confirm(

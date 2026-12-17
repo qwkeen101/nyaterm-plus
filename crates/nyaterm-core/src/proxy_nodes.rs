@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use thiserror::Error;
 use url::Url;
 
-use crate::{ProxyConfig, ProxyNodeOptions, SecretString, uuid};
+use crate::{ProxyConfig, ProxyNodeOptions, ProxySubscription, SecretString, uuid};
 
 #[derive(Debug, Error, Clone, PartialEq, Eq)]
 pub enum ProxyNodeError {
@@ -1872,6 +1872,59 @@ pub fn sync_saved_subscription_nodes(
     }
 }
 
+/// Longest wait before a failed automatic update is retried; a shorter
+/// configured interval wins.
+pub const SUBSCRIPTION_AUTO_UPDATE_RETRY_SECS: i64 = 30 * 60;
+
+/// Largest accepted auto-update interval: 30 days.
+pub const SUBSCRIPTION_AUTO_UPDATE_MAX_HOURS: u32 = 720;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("auto-update interval must be a whole number of hours from 1 to 720")]
+pub struct InvalidAutoUpdateInterval;
+
+/// Reads the subscription dialog's interval field. Empty or `0` turns
+/// automatic updates off.
+pub fn parse_subscription_auto_update_hours(
+    raw: &str,
+) -> Result<Option<u32>, InvalidAutoUpdateInterval> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    match trimmed.parse::<u32>() {
+        Ok(0) => Ok(None),
+        Ok(hours) if hours <= SUBSCRIPTION_AUTO_UPDATE_MAX_HOURS => Ok(Some(hours)),
+        _ => Err(InvalidAutoUpdateInterval),
+    }
+}
+
+/// Whether `subscription` should be refreshed in the background at `now`
+/// (Unix seconds).
+///
+/// `last_attempt` is the caller's record of the latest automatic attempt. It
+/// keeps an update that failed, or that is still being saved, from starting
+/// again on every check.
+pub fn subscription_auto_update_due(
+    subscription: &ProxySubscription,
+    last_attempt: Option<i64>,
+    now: i64,
+) -> bool {
+    let Some(hours) = subscription.auto_update_hours.filter(|hours| *hours > 0) else {
+        return false;
+    };
+    let interval = i64::from(hours) * 3600;
+    if subscription
+        .last_updated_at
+        .is_some_and(|updated| now.saturating_sub(updated) < interval)
+    {
+        return false;
+    }
+    last_attempt.is_none_or(|attempt| {
+        now.saturating_sub(attempt) >= interval.min(SUBSCRIPTION_AUTO_UPDATE_RETRY_SECS)
+    })
+}
+
 pub fn format_singbox_server_ports(raw: &str) -> Result<Vec<String>, ProxyNodeError> {
     let mut result = Vec::new();
     for segment in raw
@@ -2430,9 +2483,11 @@ mod tests {
     use base64::Engine as _;
 
     use crate::proxy_nodes::{
-        SingBoxBatchProbeNode, apply_subscription_selection, build_singbox_batch_probe_config_json,
-        build_singbox_config_json, format_proxy_uri, parse_proxy_uri, parse_subscription_content,
-        sync_saved_subscription_nodes,
+        InvalidAutoUpdateInterval, SUBSCRIPTION_AUTO_UPDATE_RETRY_SECS, SingBoxBatchProbeNode,
+        apply_subscription_selection, build_singbox_batch_probe_config_json,
+        build_singbox_config_json, format_proxy_uri, parse_proxy_uri,
+        parse_subscription_auto_update_hours, parse_subscription_content,
+        subscription_auto_update_due, sync_saved_subscription_nodes,
     };
     use crate::{ProxyConfig, ProxyNodeOptions, ProxySubscription};
 
@@ -2752,5 +2807,93 @@ hy2://pass-4@node4.example.com:443?sni=node4.example.com#EU-04";
         };
         assert!(!format!("{sub:?}").contains(secret));
         assert!(!format!("{opts:?}").contains(secret));
+    }
+
+    fn auto_updating(hours: Option<u32>, last_updated_at: Option<i64>) -> ProxySubscription {
+        ProxySubscription {
+            id: "sub-auto".to_string(),
+            name: "Auto".to_string(),
+            auto_update_hours: hours,
+            last_updated_at,
+            ..ProxySubscription::default()
+        }
+    }
+
+    #[test]
+    fn subscriptions_without_an_interval_never_update_automatically() {
+        let now = 10_000_000;
+        assert!(!subscription_auto_update_due(&auto_updating(None, None), None, now));
+        assert!(!subscription_auto_update_due(&auto_updating(Some(0), None), None, now));
+    }
+
+    #[test]
+    fn auto_update_waits_for_the_interval_since_the_last_success() {
+        let now = 10_000_000;
+        let hour = 3600;
+        let fresh = auto_updating(Some(6), Some(now - 5 * hour));
+        assert!(!subscription_auto_update_due(&fresh, None, now));
+        let stale = auto_updating(Some(6), Some(now - 6 * hour));
+        assert!(subscription_auto_update_due(&stale, None, now));
+        let never_updated = auto_updating(Some(6), None);
+        assert!(subscription_auto_update_due(&never_updated, None, now));
+    }
+
+    #[test]
+    fn a_failed_auto_update_is_retried_after_the_shorter_of_interval_and_retry_window() {
+        let now = 10_000_000;
+        let hour = 3600;
+        let daily = auto_updating(Some(24), Some(now - 30 * hour));
+        let just_failed = now - SUBSCRIPTION_AUTO_UPDATE_RETRY_SECS + 1;
+        assert!(!subscription_auto_update_due(&daily, Some(just_failed), now));
+        let failed_a_while_ago = now - SUBSCRIPTION_AUTO_UPDATE_RETRY_SECS;
+        assert!(subscription_auto_update_due(&daily, Some(failed_a_while_ago), now));
+
+        // An attempt that succeeded moves last_updated_at, which gates on its own.
+        let just_succeeded = auto_updating(Some(1), Some(now - 60));
+        assert!(!subscription_auto_update_due(&just_succeeded, Some(now - 60), now));
+    }
+
+    #[test]
+    fn auto_update_interval_accepts_empty_zero_and_whole_hours_only() {
+        assert_eq!(parse_subscription_auto_update_hours(""), Ok(None));
+        assert_eq!(parse_subscription_auto_update_hours("  "), Ok(None));
+        assert_eq!(parse_subscription_auto_update_hours("0"), Ok(None));
+        assert_eq!(parse_subscription_auto_update_hours(" 12 "), Ok(Some(12)));
+        assert_eq!(parse_subscription_auto_update_hours("720"), Ok(Some(720)));
+        for invalid in ["721", "-1", "1.5", "abc", "99999999999"] {
+            assert_eq!(
+                parse_subscription_auto_update_hours(invalid),
+                Err(InvalidAutoUpdateInterval),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn subscriptions_saved_before_auto_update_still_load() {
+        let legacy = serde_json::json!({
+            "id": "sub-1",
+            "name": "Airport",
+            "url": "enc:v1:payload",
+            "last_updated_at": 1_700_000_000,
+            "last_fetched_count": 3
+        });
+        let loaded: ProxySubscription = serde_json::from_value(legacy).unwrap();
+        assert_eq!(loaded.auto_update_hours, None);
+        assert_eq!(loaded.last_update_error, None);
+        assert_eq!(loaded.last_fetched_count, 3);
+
+        let written = serde_json::to_value(&loaded).unwrap();
+        assert!(written.get("auto_update_hours").is_none());
+        assert!(written.get("last_update_error").is_none());
+
+        let configured = ProxySubscription {
+            auto_update_hours: Some(12),
+            last_update_error: Some("failed to connect to sub.example.com".to_string()),
+            ..loaded
+        };
+        let round_trip: ProxySubscription =
+            serde_json::from_value(serde_json::to_value(&configured).unwrap()).unwrap();
+        assert_eq!(round_trip, configured);
     }
 }

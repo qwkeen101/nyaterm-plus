@@ -37,6 +37,7 @@ mod mcp_attention;
 pub(crate) mod mcp_http;
 pub(crate) mod native_menu;
 mod notes;
+mod proxy_subscriptions;
 mod restart;
 mod shutdown;
 #[cfg(test)]
@@ -135,6 +136,7 @@ pub struct DesktopController {
     shared_refresh_generation: u64,
     applied_shared_refresh_generation: u64,
     auto_sync: AutoSyncCoordinator,
+    subscription_auto_update: proxy_subscriptions::SubscriptionAutoUpdateSchedule,
     http_mcp: mcp_http::HttpMcpState,
     native_menu: native_menu::NativeMenuState,
     /// Process-wide suspend/resume registration. Dropping it unregisters.
@@ -195,6 +197,7 @@ impl DesktopController {
             shared_refresh_generation: 0,
             applied_shared_refresh_generation: 0,
             auto_sync: AutoSyncCoordinator::new(mutation_generation),
+            subscription_auto_update: Default::default(),
         }
     }
 
@@ -232,6 +235,7 @@ impl DesktopController {
         .detach();
         self.start_update_runtime(cx);
         self.start_auto_sync_runtime(cx);
+        self.start_subscription_auto_update_runtime(cx);
         self.start_tray(cx);
         self.start_system_power_runtime(cx);
         Ok(())

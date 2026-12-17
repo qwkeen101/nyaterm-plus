@@ -332,6 +332,8 @@ pub(crate) struct ProxySubscriptionDialogState {
     pub(crate) url: nyaterm_core::SecretString,
     pub(crate) existing_url: Option<nyaterm_core::SecretString>,
     pub(crate) group_id: Option<String>,
+    /// Raw text of the auto-update interval field, validated on save.
+    pub(crate) auto_update_hours: String,
     pub(crate) search: String,
     pub(crate) fetched_nodes: Vec<nyaterm_core::proxy_nodes::ParsedProxyNode>,
     pub(crate) skipped_unsupported: usize,
@@ -355,6 +357,7 @@ impl std::fmt::Debug for ProxySubscriptionDialogState {
             .field("url", &"<redacted>")
             .field("existing_url", &"<redacted>")
             .field("group_id", &self.group_id)
+            .field("auto_update_hours", &self.auto_update_hours)
             .field("search", &self.search)
             .field("fetched_count", &self.fetched_nodes.len())
             .field("selected_count", &self.selected_keys.len())

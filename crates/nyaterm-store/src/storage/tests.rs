@@ -577,6 +577,8 @@ fn hysteria2_obfs_password_and_proxy_subscription_urls_are_encrypted_at_rest() {
         group_id: None,
         last_updated_at: Some(1_700_000_000),
         last_fetched_count: 12,
+        auto_update_hours: Some(12),
+        last_update_error: Some("failed to connect to sub.example.com".to_string()),
     };
     store.replace_proxy_subscriptions(&[sub]).unwrap();
 
@@ -589,6 +591,11 @@ fn hysteria2_obfs_password_and_proxy_subscription_urls_are_encrypted_at_rest() {
     assert_eq!(loaded_subs.len(), 1);
     assert_eq!(loaded_subs[0].url.expose_secret(), sub_url);
     assert_eq!(loaded_subs[0].last_fetched_count, 12);
+    assert_eq!(loaded_subs[0].auto_update_hours, Some(12));
+    assert_eq!(
+        loaded_subs[0].last_update_error.as_deref(),
+        Some("failed to connect to sub.example.com")
+    );
 }
 
 #[test]

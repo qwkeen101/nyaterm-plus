@@ -29,7 +29,7 @@ pub(in crate::features::pages::tunnels) fn proxy_subscriptions_section(
         let sub_id_pick = sub.id.clone();
         let sub_id_del = sub.id.clone();
         let sub_name_del = sub.name.clone();
-        let meta = if sub.last_fetched_count > 0 {
+        let mut meta = if sub.last_fetched_count > 0 {
             t!(
                 "network.subscriptionSavedCountOf",
                 saved = saved,
@@ -39,6 +39,17 @@ pub(in crate::features::pages::tunnels) fn proxy_subscriptions_section(
         } else {
             t!("network.subscriptionSavedCount", saved = saved).to_string()
         };
+        if let Some(hours) = sub.auto_update_hours {
+            meta.push_str(" · ");
+            meta.push_str(&t!("network.subscriptionAutoUpdateEvery", hours = hours));
+        }
+        let update_error = sub.last_update_error.as_deref().map(|error| {
+            t!(
+                "network.subscriptionLastUpdateFailed",
+                error = truncate_preview(error, 80)
+            )
+            .to_string()
+        });
 
         rows = rows.child(
             div()
@@ -71,7 +82,16 @@ pub(in crate::features::pages::tunnels) fn proxy_subscriptions_section(
                                 .text_size(px(11.))
                                 .text_color(rgb(palette.text_muted))
                                 .child(meta),
-                        ),
+                        )
+                        .when_some(update_error, |this, error| {
+                            this.child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(rgb(palette.danger))
+                                    .truncate()
+                                    .child(error),
+                            )
+                        }),
                 )
                 .child(
                     div()
@@ -234,6 +254,13 @@ pub(in crate::features::pages::tunnels) fn network_proxy_subscription_dialog_con
             submit_on_enter: false,
             code: false,
         },
+        cx,
+    );
+    let auto_update_input = app.text_input_field(
+        "network.proxy-sub.auto-update",
+        t!("network.subscriptionAutoUpdateHours"),
+        &dialog.auto_update_hours,
+        TextInputSetup::placeholder(t!("network.subscriptionAutoUpdateOff")),
         cx,
     );
     let search_input = dialog.fetched.then(|| {
@@ -402,7 +429,7 @@ pub(in crate::features::pages::tunnels) fn network_proxy_subscription_dialog_con
         .child(
             div()
                 .grid()
-                .grid_cols(2)
+                .grid_cols(3)
                 .gap_2()
                 .child(name_input)
                 .child(tunnel_editor_selector(
@@ -413,7 +440,8 @@ pub(in crate::features::pages::tunnels) fn network_proxy_subscription_dialog_con
                     group_options,
                     selected_group,
                     cx,
-                )),
+                ))
+                .child(auto_update_input),
         )
         .child(
             div()
