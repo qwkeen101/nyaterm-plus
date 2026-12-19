@@ -655,8 +655,8 @@ fn single_failed_rdp_tab_close_returns_to_the_workbench() {
         );
         assert_eq!(
             app.title_context_label(),
-            nyaterm_core::app_identity::AppFlavor::current().display_name(),
-            "title bar must fall back to the app name after the failed session closes"
+            None,
+            "title bar must have nothing to describe after the failed session closes"
         );
     });
     assert!(

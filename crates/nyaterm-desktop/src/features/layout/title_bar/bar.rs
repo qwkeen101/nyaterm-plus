@@ -122,12 +122,14 @@ impl NyaTermApp {
         let narrow_left = compact_layout && self.shell.viewport_size().0 < 1024.;
         let narrow_right = compact_layout && self.shell.viewport_size().0 < 768.;
         let header_status_visible = self.settings.summary().ui_header_status_visible;
-        let header_status = self.header_status_content(cx);
         let integrated_tabs = self.workspace_title_tabs_integrated();
         let dense = self.workspace_focus_active()
             || self.workspace_layout_mode()
                 == nyaterm_core::models::workspace_layout::BaseLayoutMode::Compact;
         let focus = self.workspace_focus_active();
+        let header_status = (header_status_visible && !integrated_tabs && !focus)
+            .then(|| self.header_status_content(cx))
+            .flatten();
         div()
             .h(px(self.workspace_title_bar_height()))
             .flex()
@@ -219,10 +221,9 @@ impl NyaTermApp {
                     .when(integrated_tabs, |this| {
                         this.child(self.integrated_workspace_tab_strip(cx))
                     })
-                    .when(
-                        header_status_visible && !integrated_tabs && !focus,
-                        |this| this.child(self.header_status_control(header_status, window, cx)),
-                    ),
+                    .when_some(header_status, |this, content| {
+                        this.child(self.header_status_control(content, window, cx))
+                    }),
             )
             .child(
                 div()
@@ -582,23 +583,26 @@ impl NyaTermApp {
             .into_any_element()
     }
 
-    fn header_status_content(&self, cx: &gpui::App) -> HeaderStatusContent {
+    /// `None` when the session view has nothing to describe (no session or
+    /// tab is active): the header is omitted rather than filled with the app
+    /// name. Modes and visibility stay reachable from View > Session Toolbar.
+    fn header_status_content(&self, cx: &gpui::App) -> Option<HeaderStatusContent> {
         let mode = self.session_toolbar_context().effective_mode();
         match mode {
             HeaderStatusMode::Session => self.header_session_content(cx),
-            HeaderStatusMode::DateTime => HeaderStatusContent::simple(
+            HeaderStatusMode::DateTime => Some(HeaderStatusContent::simple(
                 header_status_mode_icon(mode),
                 format_header_datetime(local_now(), &self.settings.summary().language),
-            ),
+            )),
             HeaderStatusMode::Resources | HeaderStatusMode::Host => {
-                self.remote_stats_header_content(mode)
+                Some(self.remote_stats_header_content(mode))
             }
-            HeaderStatusMode::Gpu => self.gpu_header_content(),
-            HeaderStatusMode::Npu => self.npu_header_content(),
+            HeaderStatusMode::Gpu => Some(self.gpu_header_content()),
+            HeaderStatusMode::Npu => Some(self.npu_header_content()),
         }
     }
 
-    fn header_session_content(&self, cx: &gpui::App) -> HeaderStatusContent {
+    fn header_session_content(&self, cx: &gpui::App) -> Option<HeaderStatusContent> {
         if !self.session.start_has_active_pending()
             && !self.session.start_has_active_failed()
             && let Some(tab) = self.active_workspace_tab()
@@ -628,17 +632,18 @@ impl NyaTermApp {
                 WorkspaceTabId::Session(_) => None,
             };
             if let Some((icon, label)) = content {
-                return HeaderStatusContent::simple(
+                return Some(HeaderStatusContent::simple(
                     IconDef::mono(icon, self.theme_palette().text_muted),
                     label,
-                );
+                ));
             }
         }
-        HeaderStatusContent::simple(
+        let label = self.title_context_label()?;
+        Some(HeaderStatusContent::simple(
             self.title_context_icon()
                 .unwrap_or_else(|| header_status_mode_icon(HeaderStatusMode::Session)),
-            self.title_context_label(),
-        )
+            label,
+        ))
     }
 
     /// The header shows host metrics for any live terminal: an SSH session or
@@ -969,38 +974,34 @@ impl NyaTermApp {
         true
     }
 
-    pub(in crate::features) fn title_context_label(&self) -> String {
+    /// The session the title bar describes, or `None` when there is none.
+    /// There is deliberately no app-name fallback: branding carries no
+    /// information about where the user is.
+    pub(in crate::features) fn title_context_label(&self) -> Option<String> {
         if self.session.start_has_active_pending()
             && let Some(pending) = self.session.start_pending_display_name()
         {
-            return pending;
+            return Some(pending);
         }
         if self.session.start_has_active_failed()
             && let Some(failed) = self.session.start_failed_display_name()
         {
-            return failed;
+            return Some(failed);
         }
         // The always-visible title shows the session name only: the endpoint
         // (user@host:port) stays out of screen shares and screenshots, and is
         // still available in the tab tooltip.
         if let Some(session_id) = self.session.active_id() {
-            return self
-                .session
-                .display_name(session_id)
-                .unwrap_or_else(|| short_id(session_id).to_string());
+            let name = self.session.display_name(session_id);
+            return Some(name.unwrap_or_else(|| short_id(session_id).to_string()));
         }
         if let Some(pending) = self.session.start_pending_display_name() {
-            return pending;
+            return Some(pending);
         }
         if let Some(failed) = self.session.start_failed_display_name() {
-            return failed;
+            return Some(failed);
         }
-        if let Some(failed) = self.shell.last_connect_failure_name() {
-            return failed.to_string();
-        }
-        nyaterm_core::app_identity::AppFlavor::current()
-            .display_name()
-            .to_string()
+        self.shell.last_connect_failure_name().map(str::to_string)
     }
 
     fn title_context_icon(&self) -> Option<IconDef> {
