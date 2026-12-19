@@ -7,16 +7,6 @@ use super::child_window::ChildWindowChrome;
 use crate::theme::ThemePalette;
 use crate::window_chrome::WindowChrome;
 
-pub(in crate::features) fn logo_mark(palette: ThemePalette) -> impl IntoElement {
-    div()
-        .size(px(22.))
-        .flex_none()
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(nyaterm_ui::icons::nyaterm_app_icon(palette, 22.))
-}
-
 pub(in crate::features) use nyaterm_ui::resize_handle::{
     horizontal_resize_handle_borderless, horizontal_resize_handle_visual,
     vertical_resize_handle_visual,

@@ -12,8 +12,7 @@ use time::{OffsetDateTime, UtcOffset, Weekday, macros::format_description};
 
 use crate::features::{
     NyaTermApp, formatting::format_rate, formatting::format_uptime, formatting::short_id,
-    view_widgets::connection_type_icon, view_widgets::logo_mark,
-    view_widgets::window_control_button,
+    view_widgets::connection_type_icon, view_widgets::window_control_button,
 };
 use crate::models::{HeaderStatusMode, WorkspaceTabId};
 
@@ -119,8 +118,6 @@ impl NyaTermApp {
         let palette = self.theme_palette();
         let macos = cfg!(target_os = "macos");
         let chrome = WindowChrome::main(window);
-        let linux_server = cfg!(target_os = "linux")
-            && matches!(window.window_decorations(), gpui::Decorations::Server);
         let compact_layout = !cfg!(target_os = "macos");
         let narrow_left = compact_layout && self.shell.viewport_size().0 < 1024.;
         let narrow_right = compact_layout && self.shell.viewport_size().0 < 768.;
@@ -156,17 +153,6 @@ impl NyaTermApp {
                             window,
                             cx,
                             on_event,
-                        )
-                    })
-                    .when(!macos && !linux_server && !dense, |this| {
-                        this.child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .mr_2()
-                                .debug_selector(|| "workspace-title-logo".into())
-                                .child(logo_mark(palette)),
                         )
                     })
                     .when(narrow_left && !focus, |this| {
@@ -994,30 +980,14 @@ impl NyaTermApp {
         {
             return failed;
         }
+        // The always-visible title shows the session name only: the endpoint
+        // (user@host:port) stays out of screen shares and screenshots, and is
+        // still available in the tab tooltip.
         if let Some(session_id) = self.session.active_id() {
-            let name = self
+            return self
                 .session
                 .display_name(session_id)
                 .unwrap_or_else(|| short_id(session_id).to_string());
-            let has_custom_name = self
-                .session
-                .custom_name(session_id)
-                .is_some_and(|value| !value.trim().is_empty());
-            if !has_custom_name
-                && self
-                    .session
-                    .session_info(session_id)
-                    .is_some_and(|session| {
-                        matches!(
-                            session.kind,
-                            SessionKind::Ssh | SessionKind::Mosh | SessionKind::Et
-                        )
-                    })
-                && let Some(endpoint) = self.session.endpoint(session_id)
-            {
-                return format!("{name} — {endpoint}");
-            }
-            return name;
         }
         if let Some(pending) = self.session.start_pending_display_name() {
             return pending;
