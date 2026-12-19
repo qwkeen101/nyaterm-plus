@@ -2,6 +2,7 @@
 
 use crate::ActionLinksMatcherSettings;
 use crate::mac_address::{MacAddress, MacAddressCase, MacAddressFormat};
+use crate::remote_preview::is_preview_image_extension;
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -12,6 +13,7 @@ pub enum ActionLinkKind {
     HostPort,
     Archive,
     Mac,
+    Image,
 }
 
 impl ActionLinkKind {
@@ -22,6 +24,7 @@ impl ActionLinkKind {
             Self::HostPort => "Host:Port",
             Self::Archive => "Archive",
             Self::Mac => "MAC",
+            Self::Image => "Image",
         }
     }
 }
@@ -67,6 +70,10 @@ pub enum ActionLinkTarget {
     OpenUrl(String),
     CopyText(String),
     PasteText(String),
+    /// Open a file path from terminal output in the read-only preview. The
+    /// path is kept as printed; the caller resolves it against the session
+    /// with [`resolve_terminal_file_path`].
+    PreviewFile(String),
 }
 
 impl ActionLinkTarget {
@@ -75,7 +82,8 @@ impl ActionLinkTarget {
             Self::ExecuteCommand(text)
             | Self::OpenUrl(text)
             | Self::CopyText(text)
-            | Self::PasteText(text) => text,
+            | Self::PasteText(text)
+            | Self::PreviewFile(text) => text,
         }
     }
 }
@@ -119,6 +127,33 @@ fn archive_re() -> &'static Regex {
         )
         .expect("archive regex")
     })
+}
+
+/// A path-like token ending in an extension. Quotes, brackets, whitespace and
+/// `:` `=` `,` end a token, so `--out=/a.png`, `host:/a.png` and Markdown code
+/// spans yield the bare path; [`find_action_links`] keeps image extensions only.
+fn file_path_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(r"[\p{L}\p{N}._~/+@%-]+\.[A-Za-z0-9]{2,5}").expect("file path regex")
+    })
+}
+
+/// Longest image path treated as a link; anything longer is not a path a
+/// person clicks.
+const MAX_FILE_PATH_LINK_BYTES: usize = 4096;
+
+/// Whether the path token goes on past a match, as in `a.png_x`, `a.png/b`
+/// or `a.png.bak`. A trailing sentence period and non-ASCII text do not.
+fn file_path_token_continues(rest: &str) -> bool {
+    let mut chars = rest.chars();
+    match chars.next() {
+        None => false,
+        Some('.') => chars.next().is_some_and(|ch| ch.is_ascii_alphanumeric()),
+        Some(ch) => {
+            ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-' | '/' | '~' | '+' | '@' | '%')
+        }
+    }
 }
 
 fn url_re() -> &'static Regex {
@@ -237,6 +272,27 @@ pub fn find_action_links(
         }
     }
 
+    // Image paths have no matcher switch, like URLs: they only act on an
+    // explicit modifier click, and the action is a read-only preview.
+    for m in file_path_re().find_iter(text) {
+        let extension = m.as_str().rsplit('.').next().unwrap_or("");
+        if m.len() > MAX_FILE_PATH_LINK_BYTES
+            || file_path_token_continues(&text[m.end()..])
+            || !is_preview_image_extension(&extension.to_ascii_lowercase())
+        {
+            continue;
+        }
+        matches.push(ActionLinkMatch {
+            kind: ActionLinkKind::Image,
+            text: m.as_str().to_string(),
+            value: m.as_str().to_string(),
+            start: m.start(),
+            end: m.end(),
+            host: None,
+            port: None,
+        });
+    }
+
     if matchers.mac {
         for m in mac_re().find_iter(text) {
             // Reject whole malformed tokens rather than extracting a valid suffix.
@@ -298,14 +354,16 @@ pub fn find_action_links(
         }
     }
 
-    // Keep complete URLs instead of the host:port or IPv4 embedded in them.
+    // Keep complete URLs instead of the host:port or IPv4 embedded in them,
+    // and whole image paths instead of an address inside a directory name.
     matches.sort_by(|a, b| {
         let rank = |kind: ActionLinkKind| match kind {
             ActionLinkKind::Url => 0,
-            ActionLinkKind::HostPort => 1,
-            ActionLinkKind::Mac => 2,
-            ActionLinkKind::Ip => 3,
-            ActionLinkKind::Archive => 4,
+            ActionLinkKind::Image => 1,
+            ActionLinkKind::HostPort => 2,
+            ActionLinkKind::Mac => 3,
+            ActionLinkKind::Ip => 4,
+            ActionLinkKind::Archive => 5,
         };
         rank(a.kind)
             .cmp(&rank(b.kind))
@@ -325,6 +383,45 @@ pub fn find_action_links(
     }
     accepted.sort_by_key(|item| item.start);
     accepted
+}
+
+/// Resolve a file path printed in terminal output for the session's file
+/// service.
+///
+/// Absolute paths are normalized. `~/` uses `home` when the caller knows it;
+/// a remote session passes `None` and gets a path relative to the login
+/// directory, which SFTP resolves against the home directory. Other relative
+/// paths join `cwd`, the directory the session last reported, and stay as
+/// printed without one.
+pub fn resolve_terminal_file_path(path: &str, cwd: Option<&str>, home: Option<&str>) -> String {
+    if path.starts_with('/') {
+        return normalize_absolute_posix_path(path);
+    }
+    if let Some(rest) = path.strip_prefix("~/") {
+        return match home.filter(|home| home.starts_with('/')) {
+            Some(home) => normalize_absolute_posix_path(&format!("{home}/{rest}")),
+            None => rest.to_string(),
+        };
+    }
+    match cwd.filter(|cwd| cwd.starts_with('/')) {
+        Some(cwd) => normalize_absolute_posix_path(&format!("{cwd}/{path}")),
+        None => path.to_string(),
+    }
+}
+
+/// Collapse `.`, `..` and repeated separators in an absolute POSIX path.
+fn normalize_absolute_posix_path(path: &str) -> String {
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    format!("/{}", parts.join("/"))
 }
 
 pub fn match_at_offset(
@@ -407,6 +504,14 @@ pub fn actions_for_match_on(
             ));
             actions
         }
+        ActionLinkKind::Image => vec![ActionLinkAction {
+            id: "preview".into(),
+            label: "Preview".into(),
+            target: ActionLinkTarget::PreviewFile(item.value.clone()),
+            mac_format: None,
+            mac_case: None,
+            is_default: true,
+        }],
         ActionLinkKind::Url => vec![
             ActionLinkAction {
                 id: "open".into(),
@@ -577,7 +682,7 @@ mod tests {
 
     use super::{
         ActionLinkAction, ActionLinkKind, ActionLinkPlatform, ActionLinkTarget, actions_for_match,
-        actions_for_match_on, find_action_links, match_at_offset,
+        actions_for_match_on, find_action_links, match_at_offset, resolve_terminal_file_path,
     };
 
     #[test]
@@ -873,5 +978,77 @@ mod tests {
         let found = find_action_links("download app.tar.gz now", &matchers, true);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].kind, ActionLinkKind::Archive);
+    }
+
+    #[test]
+    fn image_paths_preview_exactly_the_printed_path() {
+        let matchers = ActionLinksMatcherSettings::default();
+        for (line, path) in [
+            ("/home/ubuntu/mockups/titlebar.png", "/home/ubuntu/mockups/titlebar.png"),
+            ("图片：/tmp/shot.PNG。", "/tmp/shot.PNG"),
+            ("`mockups/titlebar-empty.png`", "mockups/titlebar-empty.png"),
+            ("see ~/Pictures/cat.jpeg.", "~/Pictures/cat.jpeg"),
+            ("--out=./build/../shot.webp,", "./build/../shot.webp"),
+            ("(diagram.gif)", "diagram.gif"),
+            ("scp host:/srv/10.0.0.1/a.bmp", "/srv/10.0.0.1/a.bmp"),
+        ] {
+            let found = find_action_links(line, &matchers, true);
+            assert_eq!(found.len(), 1, "{line}");
+            let item = &found[0];
+            assert_eq!(item.kind, ActionLinkKind::Image, "{line}");
+            assert_eq!(item.value, path);
+            assert_eq!(&line[item.start..item.end], path);
+            let actions = actions_for_match(item);
+            assert_eq!(actions.len(), 1);
+            assert!(actions[0].is_default);
+            assert_eq!(
+                actions[0].target,
+                ActionLinkTarget::PreviewFile(path.into())
+            );
+        }
+    }
+
+    #[test]
+    fn image_paths_reject_other_files_and_longer_tokens() {
+        let matchers = ActionLinksMatcherSettings::default();
+        for line in [
+            "a.png.bak",
+            "a.png_x",
+            "a.png/b",
+            "photo.pngx",
+            "notes.txt",
+            "image/png",
+            "icon.ico",
+            "backup.tar.gz",
+        ] {
+            assert!(
+                !find_action_links(line, &matchers, true)
+                    .iter()
+                    .any(|item| item.kind == ActionLinkKind::Image),
+                "{line}"
+            );
+        }
+        let found = find_action_links("https://example.com/a.png", &matchers, true);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].kind, ActionLinkKind::Url);
+    }
+
+    #[test]
+    fn terminal_file_paths_resolve_against_the_session() {
+        for (path, cwd, home, expected) in [
+            ("/srv//app/./img/../a.png", None, None, "/srv/app/a.png"),
+            ("mockups/a.png", Some("/home/u/proj"), None, "/home/u/proj/mockups/a.png"),
+            ("../a.png", Some("/home/u/proj/"), None, "/home/u/a.png"),
+            ("mockups/a.png", None, None, "mockups/a.png"),
+            ("~/pics/a.png", Some("/srv"), Some("/home/u"), "/home/u/pics/a.png"),
+            ("~/pics/a.png", Some("/srv"), None, "pics/a.png"),
+            ("a.png", Some("C:/Users/u"), None, "a.png"),
+        ] {
+            assert_eq!(
+                resolve_terminal_file_path(path, cwd, home),
+                expected,
+                "{path}"
+            );
+        }
     }
 }

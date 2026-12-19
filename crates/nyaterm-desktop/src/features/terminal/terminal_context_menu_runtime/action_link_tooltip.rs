@@ -39,6 +39,11 @@ impl ActionLinkTooltipPresentation {
                 activation_key: "terminal.actionLinkInsert",
                 icon_path: "icons/conn/terminal.svg",
             },
+            ActionLinkTarget::PreviewFile(_) => Self {
+                title_key: Some("terminal.actionLinkPreviewImage"),
+                activation_key: "terminal.actionLinkOpen",
+                icon_path: "icons/file/image.svg",
+            },
             ActionLinkTarget::ExecuteCommand(_) => {
                 let (title_key, icon_path) = match action.id.as_str() {
                     "extract" => (

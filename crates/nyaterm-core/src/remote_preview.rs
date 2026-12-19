@@ -154,7 +154,7 @@ pub fn preview_within_limit(category: PreviewCategory, size: u64) -> bool {
     size <= category.max_bytes()
 }
 
-fn is_preview_image_extension(extension: &str) -> bool {
+pub(crate) fn is_preview_image_extension(extension: &str) -> bool {
     // Exact mirror of the Tauri image set. Only formats the bundled `image`
     // decoder supports without extra features; an ".ico"/".tiff" file would
     // otherwise fail to decode after a full fetch and is treated as unsupported.

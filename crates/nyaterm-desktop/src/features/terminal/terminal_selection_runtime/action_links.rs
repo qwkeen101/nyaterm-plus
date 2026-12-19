@@ -616,6 +616,12 @@ impl NyaTermApp {
                 cx.notify();
             }
             ActionLinkTarget::PasteText(text) => self.paste_terminal_text(text, window, cx),
+            ActionLinkTarget::PreviewFile(path) => {
+                // The preview owns focus now; handing it back to the terminal
+                // would bury the image that was just opened.
+                self.open_terminal_file_preview(session_id, &path, window, cx);
+                return;
+            }
         }
         window.focus(&self.terminal.input.focus, cx);
     }

@@ -62,6 +62,12 @@ fn built_in_tooltips_describe_the_actual_default_execution_targets() {
             "复制",
             ActionLinkTarget::CopyText("aa-bb-cc-dd-ee-ff".into()),
         ),
+        (
+            "/tmp/shot.png",
+            "预览图片",
+            "打开",
+            ActionLinkTarget::PreviewFile("/tmp/shot.png".into()),
+        ),
     ] {
         let default = default_action(value);
         let presentation = ActionLinkTooltipPresentation::for_action(&default, false);
@@ -97,6 +103,7 @@ fn command_tooltip_mode_tracks_settings_without_changing_other_actions() {
         "example.com:8080",
         "https://example.com",
         "aa-bb-cc-dd-ee-ff",
+        "/tmp/shot.png",
     ] {
         for action in actions(value) {
             let execute = ActionLinkTooltipPresentation::for_action(&action, false);
@@ -154,6 +161,7 @@ fn every_catalog_translates_tooltip_titles_and_both_modifier_hints() {
             "example.com:8080",
             "https://example.com",
             "aa-bb-cc-dd-ee-ff",
+            "/tmp/shot.png",
         ] {
             let default = default_action(value);
             for insert_commands in [false, true] {

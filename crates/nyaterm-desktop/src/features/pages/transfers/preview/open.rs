@@ -12,9 +12,11 @@ use crate::models::{
     TransferJobResult, TransferJobState, TransferJobStatus, TransferPreviewState,
 };
 use gpui::{Context, Window};
+use nyaterm_core::action_links::resolve_terminal_file_path;
 use nyaterm_core::{PreviewCategory, classify_preview, preview_within_limit};
+use nyaterm_files::file_browser::FileBrowserBackendKind;
 use nyaterm_files::remote_file::RemoteTextGeneration;
-use nyaterm_files::sftp::{RemoteFilePath, SftpFileEntry};
+use nyaterm_files::sftp::{RemoteFilePath, SftpFileEntry, SftpFileType};
 use rust_i18n::t;
 
 impl NyaTermApp {
@@ -140,6 +142,43 @@ impl NyaTermApp {
             );
         }
         cx.notify();
+    }
+
+    /// Preview a file path printed in a terminal session, read through that
+    /// session's own file service: SFTP for SSH, the local file system for a
+    /// local shell. Relative paths follow the directory the session last
+    /// reported, which is Claude Code's when it runs under shell integration.
+    pub(in crate::features) fn open_terminal_file_preview(
+        &mut self,
+        session_id: &str,
+        path: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let local = matches!(
+            self.session.file_browser_backend_for_session(session_id),
+            Some(FileBrowserBackendKind::Local)
+        );
+        let home = local
+            .then(dirs::home_dir)
+            .flatten()
+            .map(|home| home.to_string_lossy().into_owned());
+        let path = resolve_terminal_file_path(path, self.session.cwd(session_id), home.as_deref());
+        let name = path.rsplit('/').next().unwrap_or(&path).to_string();
+        let entry = SftpFileEntry {
+            name,
+            path,
+            file_type: SftpFileType::File,
+            size: None,
+            permissions: None,
+            owner: String::new(),
+            group: String::new(),
+            modified_at: None,
+            raw_path_token: None,
+            mtp_object: None,
+            symlink_target_is_directory: false,
+        };
+        self.open_transfer_preview_for_session(entry, Some(session_id.to_string()), window, cx);
     }
 
     pub(in crate::features) fn refresh_active_transfer_preview(
