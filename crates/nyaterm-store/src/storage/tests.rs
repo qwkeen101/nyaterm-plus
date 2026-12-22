@@ -16,6 +16,34 @@ use nyaterm_core::{
 };
 
 #[test]
+fn terminal_scrollback_loads_legacy_limit_and_round_trips_large_and_unlimited_values() {
+    let root = TestTempDir::new("nyaterm-terminal-scrollback");
+    let store = ConnectionStore::open(root.path()).unwrap();
+    store
+        .save_settings_value(&serde_json::json!({
+            "terminal": {"scrollback_lines": 100_000, "future": true}
+        }))
+        .unwrap();
+    let mut settings = store.load_app_settings_summary().unwrap();
+    assert_eq!(settings.terminal_scrollback_limit(), 100_000);
+    for lines in [999_999, 0, 5000] {
+        settings.terminal_scrollback_lines = lines;
+        store.save_terminal_settings(&settings).unwrap();
+        let raw = store.load_settings_value().unwrap();
+        assert_eq!(raw["terminal"]["scrollback_lines"], lines);
+        assert_eq!(raw["terminal"]["future"], true);
+        settings = store.load_app_settings_summary().unwrap();
+        assert_eq!(settings.terminal_scrollback_lines, lines);
+        let expected = if lines == 0 {
+            nyaterm_core::models::settings::MAX_TERMINAL_SCROLLBACK_LINES
+        } else {
+            lines
+        };
+        assert_eq!(settings.terminal_scrollback_limit(), expected as usize);
+    }
+}
+
+#[test]
 fn system_theme_preferences_load_legacy_settings_and_round_trip_future_modes() {
     use nyaterm_core::themes::appearance::ThemeMode;
     let dir = unique_temp_dir("system-theme-compatibility");
@@ -3717,6 +3745,7 @@ fn save_general_and_diagnostics_settings_roundtrip() {
     summary.startup_mode = nyaterm_core::models::startup::StartupMode::LastSession;
     summary.startup_restore_window_layout = false;
     summary.minimize_to_tray = true;
+    summary.launch_at_login = true;
     summary.confirm_on_close = false;
     summary.open_new_connection_after_save = true;
     summary.language = "zh-CN".to_string();
@@ -3724,6 +3753,7 @@ fn save_general_and_diagnostics_settings_roundtrip() {
     assert!(saved.startup_mode.restores_last_session());
     assert!(!saved.startup_restore_window_layout);
     assert!(saved.minimize_to_tray);
+    assert!(saved.launch_at_login);
     assert!(!saved.confirm_on_close);
     assert!(saved.open_new_connection_after_save);
     assert_eq!(saved.language, "zh-CN");
@@ -3742,6 +3772,10 @@ fn save_general_and_diagnostics_settings_roundtrip() {
     let raw = store.load_settings_value().expect("raw");
     assert_eq!(
         raw["general"]["minimize_to_tray"],
+        serde_json::Value::Bool(true)
+    );
+    assert_eq!(
+        raw["general"]["launch_at_login"],
         serde_json::Value::Bool(true)
     );
     assert_eq!(
@@ -6969,6 +7003,7 @@ fn quick_commands_round_trip_and_upsert_preserves_created_use_count() {
                 id: "cmd-1".to_string(),
                 label: "List".to_string(),
                 command: "ls -la".to_string(),
+                shortcut: None,
                 category_id: Some("cat-shell".to_string()),
                 description: Some("List files".to_string()),
                 color_tag: Some("blue".to_string()),
@@ -7004,6 +7039,7 @@ fn quick_commands_round_trip_and_upsert_preserves_created_use_count() {
                 id: "cmd-1".to_string(),
                 label: "List all".to_string(),
                 command: "ls -lah".to_string(),
+                shortcut: None,
                 category_id: Some("cat-shell".to_string()),
                 description: None,
                 color_tag: Some("green".to_string()),
@@ -7117,6 +7153,7 @@ fn quick_commands_export_matches_tauri_json_shape() {
             id: "cmd-1".to_string(),
             label: "List".to_string(),
             command: "ls -la".to_string(),
+            shortcut: None,
             category_id: Some("cat-shell".to_string()),
             description: Some("List files".to_string()),
             color_tag: Some("blue".to_string()),
@@ -8958,6 +8995,39 @@ fn deleting_migrated_shared_icon_clears_legacy_references_without_recreating_it(
 }
 
 #[test]
+fn keyword_engine_round_trips_and_preserves_legacy_and_future_settings() {
+    use nyaterm_core::regex_engine::RegexEnginePolicy;
+    let dir = unique_temp_dir("keyword-engine");
+    let store = ConnectionStore::open(&dir).unwrap();
+    let key = "keyword_highlights_engine_policy";
+    for terminal in [
+        serde_json::json!({}),
+        serde_json::json!({(key): "future_engine"}),
+    ] {
+        store
+            .save_settings_value(&serde_json::json!({"terminal": terminal}))
+            .unwrap();
+        let mut config = store.load_keyword_highlights().unwrap();
+        assert_eq!(config.engine_policy, RegexEnginePolicy::Auto);
+        config.enabled = true;
+        store.save_keyword_highlights(&config).unwrap();
+        let saved = store.load_settings_value().unwrap();
+        assert_eq!(saved["terminal"].get(key), terminal.get(key));
+    }
+    let mut config = store.load_keyword_highlights().unwrap();
+    for policy in [RegexEnginePolicy::LinearOnly, RegexEnginePolicy::Auto] {
+        config.engine_policy = policy;
+        store.save_keyword_highlights(&config).unwrap();
+        assert_eq!(
+            store.load_keyword_highlights().unwrap().engine_policy,
+            policy
+        );
+    }
+    drop(store);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn editing_keywords_preserves_both_values_of_the_retired_soft_wrap_setting() {
     let dir = unique_temp_dir("keyword-wrap-compatibility");
     let store = ConnectionStore::open(&dir).expect("store");
@@ -10579,6 +10649,7 @@ fn mosh_connections_preserve_extensions_credentials_and_native_backup_compatibil
     let source = ConnectionStore::open(&source_dir).unwrap();
     let connection: SavedConnection = serde_json::from_value(serde_json::json!({
         "id":"mosh", "name":"Mosh", "type":"mosh", "host":"example.test", "username":"test",
+        "post_login":{"enabled":true,"command":"a\\p","delay_ms":500,"interpret_escapes":true},
         "mosh":{"udp_port_start":60100,"udp_port_end":60105,"future_option":42},
         "auth":{"mode":"password","password":"fixture-password"}, "future_field":true
     }))
@@ -10601,6 +10672,7 @@ fn mosh_connections_preserve_extensions_credentials_and_native_backup_compatibil
     let assert_mosh = |store: &ConnectionStore| {
         let restored = store.get_connection("mosh").unwrap().unwrap();
         let value = serde_json::to_value(&restored).unwrap();
+        assert_eq!(value["post_login"]["interpret_escapes"], true);
         assert_eq!(value["mosh"]["future_option"], 42);
         assert_eq!(value["future_field"], true);
         assert_eq!(value["mosh"]["udp_port_start"], 60100);
@@ -11000,6 +11072,29 @@ fn action_layouts_roundtrip_preserves_legacy_defaults_and_future_preferences() {
     assert!(store.load_app_settings_summary().is_err());
     assert!(store.save_general_settings(&summary).is_err());
     assert_eq!(store.load_settings_value().unwrap(), raw);
+    drop(store);
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
+fn legacy_post_login_commands_keep_literal_backslashes_without_a_new_field() {
+    let dir = unique_temp_dir("legacy-post-login");
+    let store = ConnectionStore::open(&dir).unwrap();
+    let original = serde_json::json!({"enabled":true,"command":r"C:\temp\new","delay_ms":500});
+    let connection: SavedConnection = serde_json::from_value(serde_json::json!({
+        "id":"legacy", "name":"Legacy", "type":"ssh", "host":"example.test", "username":"test",
+        "post_login": original
+    }))
+    .unwrap();
+    store.save_connection(&connection).unwrap();
+    let loaded = store
+        .get_connection("legacy")
+        .unwrap()
+        .unwrap()
+        .post_login
+        .unwrap();
+    assert!(!loaded.interpret_escapes);
+    assert_eq!(serde_json::to_value(loaded).unwrap(), original);
     drop(store);
     std::fs::remove_dir_all(dir).ok();
 }

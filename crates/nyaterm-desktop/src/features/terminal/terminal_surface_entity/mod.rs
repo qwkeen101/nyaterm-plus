@@ -13,7 +13,7 @@ use nyaterm_terminal_gpui::gutter::{
     TerminalTimestampFormatter, terminal_gutter_labels, terminal_gutter_row_count,
     terminal_timestamp_format_width_chars,
 };
-use nyaterm_terminal_gpui::keywords::precompute_terminal_keyword_highlights_for_ranges_with_stats_and_cancel;
+use nyaterm_terminal_gpui::keywords::precompute_terminal_keyword_highlights_cooperatively;
 use nyaterm_terminal_gpui::keywords::window::{
     TerminalKeywordHighlightRequestKey, terminal_keyword_highlight_prefetch_rows,
     terminal_keyword_highlight_request_key, terminal_keyword_highlight_visible_rows,
@@ -285,6 +285,10 @@ pub(in crate::features) struct TerminalSurface {
     /// Immutable projection of the rules owned by the session view.
     session_keyword_rules: Arc<Vec<nyaterm_core::models::KeywordHighlightRule>>,
     keyword_highlights_enabled: bool,
+    /// Which engines a user pattern may use. The policy decides which
+    /// patterns compile at all, so a change of it invalidates the cached
+    /// rows like a change of a rule does.
+    keyword_engine_policy: nyaterm_core::regex_engine::RegexEnginePolicy,
     keyword_config_key: Option<u64>,
     #[cfg(test)]
     keyword_config_key_computations: usize,
@@ -437,6 +441,7 @@ impl TerminalSurface {
             keyword_rules: empty_terminal_keyword_rules(),
             session_keyword_rules: Arc::new(Vec::new()),
             keyword_highlights_enabled: true,
+            keyword_engine_policy: nyaterm_core::regex_engine::RegexEnginePolicy::default(),
             keyword_config_key: None,
             #[cfg(test)]
             keyword_config_key_computations: 0,
@@ -1593,14 +1598,14 @@ impl TerminalSurface {
                         Arc::new(compile_terminal_keyword_highlighter(rules.as_ref(), config))
                     });
                     let highlight_started_at = Instant::now();
-                    let result =
-                        precompute_terminal_keyword_highlights_for_ranges_with_stats_and_cancel(
-                            snapshot.as_ref(),
-                            highlighter.as_ref(),
-                            previous_highlights.as_deref(),
-                            &requested_ranges,
-                            || cancel_epoch.load(Ordering::Acquire) != request_cancel_epoch,
-                        );
+                    let result = precompute_terminal_keyword_highlights_cooperatively(
+                        snapshot.as_ref(),
+                        highlighter.as_ref(),
+                        previous_highlights.as_deref(),
+                        &requested_ranges,
+                        || cancel_epoch.load(Ordering::Acquire) != request_cancel_epoch,
+                    )
+                    .await;
                     let highlight_duration = highlight_started_at.elapsed();
                     (rules, highlighter, result, highlight_duration)
                 })
@@ -1647,6 +1652,7 @@ impl TerminalSurface {
                             processed_bytes = stats.processed_bytes,
                             oversized_wrapped_groups = stats.oversized_wrapped_groups,
                             degraded_rows = stats.degraded_rows,
+                            regex_limits_hit = stats.regex_limits_hit,
                             match_duration_us = stats.match_duration_us,
                             range_build_duration_us = stats.range_build_duration_us,
                             duration_us = highlight_duration.as_micros(),
@@ -1722,7 +1728,27 @@ impl TerminalSurface {
         TerminalKeywordHighlightConfig {
             line_roles: self.line_roles,
             ansi: self.palette.terminal_ansi,
+            engine_policy: self.keyword_engine_policy,
         }
+    }
+
+    /// Receive the engine policy of the user patterns.
+    ///
+    /// The policy decides which patterns compile, so a change of it drops the
+    /// compiled matcher and the cached rows.
+    pub(in crate::features) fn set_keyword_engine_policy(
+        &mut self,
+        policy: nyaterm_core::regex_engine::RegexEnginePolicy,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.keyword_engine_policy == policy {
+            return false;
+        }
+        self.keyword_engine_policy = policy;
+        self.invalidate_keyword_highlight_config();
+        self.schedule_keyword_highlights(true, self.keyword_highlight_output_pressure, cx);
+        cx.notify();
+        true
     }
 
     /// True when the terminal background is dark; matches

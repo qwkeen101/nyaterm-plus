@@ -880,6 +880,9 @@ pub(super) fn toggle_connection_editor_flag(
         ConnectionEditorToggle::TelnetAutoLoginSendWakeEnter => {
             editor.telnet_auto_login_send_wake_enter = !editor.telnet_auto_login_send_wake_enter;
         }
+        ConnectionEditorToggle::PostLoginInterpretEscapes => {
+            editor.post_login_interpret_escapes = !editor.post_login_interpret_escapes;
+        }
         ConnectionEditorToggle::PostLogin => {
             editor.post_login_enabled = !editor.post_login_enabled;
         }
@@ -889,6 +892,9 @@ pub(super) fn toggle_connection_editor_flag(
         ConnectionEditorToggle::RdpAdministrativeSession => {
             editor.rdp_security.administrative_session =
                 !editor.rdp_security.administrative_session;
+        }
+        ConnectionEditorToggle::RdpSwapControlCommand => {
+            editor.rdp_swap_control_command = !editor.rdp_swap_control_command;
         }
         ConnectionEditorToggle::RdpRedirectDrives => {
             editor.rdp_redirection.drives = !editor.rdp_redirection.drives;
@@ -1358,7 +1364,11 @@ pub(super) fn editor_field_seeds(
             ConnectionEditorField::WorkingDir,
             draft.working_dir.clone(),
             false,
-            I18n("dialog.workingDirPlaceholder"),
+            match draft.kind {
+                ConnectionKindTab::Adb if draft.android_mtp => Literal("/"),
+                ConnectionKindTab::Adb => I18n("android.directoryPlaceholder"),
+                _ => I18n("dialog.workingDirPlaceholder"),
+            },
         ),
         (
             ConnectionEditorField::SerialPort,

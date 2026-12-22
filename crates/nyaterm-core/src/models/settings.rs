@@ -34,6 +34,7 @@ use serde::{Deserialize, Serialize};
 use super::default_true;
 use super::window_decoration::WindowDecoration;
 use super::window_material::{WindowMaterial, default_window_background_opacity};
+use crate::regex_engine::RegexEnginePolicy;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -419,6 +420,8 @@ pub enum RecordingRotationPolicy {
 pub struct AppSettingsSummary {
     pub theme: String,
     #[serde(default)]
+    pub app_icon_color: crate::themes::appearance::AppIconColor,
+    #[serde(default)]
     pub theme_mode: crate::themes::appearance::ThemeMode,
     #[serde(default = "crate::themes::appearance::default_light_theme")]
     pub light_theme: String,
@@ -486,6 +489,10 @@ pub struct AppSettingsSummary {
     /// only applied on macOS and excluded from cloud-synced preferences.
     #[serde(default)]
     pub font_smoothing: bool,
+    #[serde(default)]
+    pub default_local_shell: String,
+    #[serde(default)]
+    pub default_local_shell_args: crate::secret::SecretString,
     pub x11_display: String,
     #[serde(default)]
     pub x11_mode: crate::x11::X11Mode,
@@ -743,6 +750,11 @@ pub struct AppSettingsSummary {
     /// When true, minimize hides the main window to the system tray (platform-dependent).
     #[serde(default)]
     pub minimize_to_tray: bool,
+    /// When true, register NyaTerm to launch after the current Windows user logs in.
+    /// This is a device-local preference and is ignored on platforms without a
+    /// native per-user login registration mechanism.
+    #[serde(default)]
+    pub launch_at_login: bool,
     pub confirm_on_close: bool,
     /// When true, saving a newly created connection starts it immediately.
     /// Editing an existing connection is unaffected. Defaults off so existing
@@ -808,6 +820,12 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
+/// Skip an engine policy that still holds its default, so configurations
+/// written before the policy existed keep their original shape on disk.
+fn is_default_engine_policy(value: &RegexEnginePolicy) -> bool {
+    *value == RegexEnginePolicy::default()
+}
+
 impl Default for KeywordHighlightRule {
     fn default() -> Self {
         Self {
@@ -837,6 +855,14 @@ pub struct KeywordHighlightConfig {
     /// Per built-in rule enable map (Tauri `keyword_highlight_builtin_rules`).
     #[serde(default)]
     pub builtin_rules: std::collections::HashMap<String, bool>,
+    /// Which engines a user pattern may use. The default falls back to the
+    /// enhanced engine for the patterns the linear engine rejects, so a rule
+    /// with a look-around keeps working.
+    ///
+    /// The default policy is left out of the serialized form, so a config
+    /// written before the policy existed still round trips unchanged.
+    #[serde(default, skip_serializing_if = "is_default_engine_policy")]
+    pub engine_policy: RegexEnginePolicy,
     #[serde(default)]
     pub rules: Vec<KeywordHighlightRule>,
 }
@@ -846,12 +872,50 @@ pub struct KeywordHighlightImportResult {
     pub imported_rules: usize,
     pub updated_rules: usize,
     pub total_rules: usize,
+    /// Rules the import path refused because a pattern does not compile.
+    pub skipped_rules: usize,
+    /// The first refused rule, so the user learns why it was skipped.
+    pub first_rejection: Option<KeywordHighlightImportRejection>,
+}
+
+/// A rule the import path refused.
+///
+/// The pattern does not compile on the current engine policy, so the rule
+/// would have landed in the settings as a rule that never matches.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeywordHighlightImportRejection {
+    pub rule_name: String,
+    pub pattern: String,
+    pub message: String,
+    /// The pattern needs the enhanced engine, which the policy disabled.
+    pub needs_enhanced: bool,
+}
+
+// Grid line indices are signed 32-bit values. Leave room for the visible rows.
+pub const MAX_TERMINAL_SCROLLBACK_LINES: u32 = i32::MAX as u32 - u16::MAX as u32;
+
+pub fn normalize_terminal_scrollback_lines(lines: u32) -> u32 {
+    match lines {
+        0 => 0,
+        _ => lines.clamp(100, MAX_TERMINAL_SCROLLBACK_LINES),
+    }
+}
+
+impl AppSettingsSummary {
+    /// Zero requests unlimited history. The grid grows on demand up to its index limit.
+    pub fn terminal_scrollback_limit(&self) -> usize {
+        match normalize_terminal_scrollback_lines(self.terminal_scrollback_lines) {
+            0 => MAX_TERMINAL_SCROLLBACK_LINES as usize,
+            lines => lines as usize,
+        }
+    }
 }
 
 impl Default for AppSettingsSummary {
     fn default() -> Self {
         Self {
             theme: "github-dark".to_string(),
+            app_icon_color: Default::default(),
             theme_mode: Default::default(),
             light_theme: crate::themes::appearance::default_light_theme(),
             dark_theme: crate::themes::appearance::default_dark_theme(),
@@ -878,6 +942,8 @@ impl Default for AppSettingsSummary {
             terminal_font_weight_bold: default_terminal_font_weight_bold(),
             bold_default_foreground: false,
             font_smoothing: false,
+            default_local_shell: String::new(),
+            default_local_shell_args: Default::default(),
             x11_display: String::new(),
             x11_mode: Default::default(),
             x11_clipboard: false,
@@ -1010,6 +1076,7 @@ impl Default for AppSettingsSummary {
             startup_targets: Vec::new(),
             startup_restore_window_layout: true,
             minimize_to_tray: false,
+            launch_at_login: false,
             confirm_on_close: true,
             open_new_connection_after_save: false,
             connection_type_layout: Default::default(),
@@ -1423,6 +1490,8 @@ mod tests {
 
         let summary: AppSettingsSummary =
             serde_json::from_str(json).expect("legacy summary deserializes");
+        assert!(summary.default_local_shell.is_empty());
+        assert!(summary.default_local_shell_args.is_empty());
         assert!(summary.terminal_bell_enabled);
         assert!(AppSettingsSummary::default().terminal_bell_enabled);
         assert!(summary.terminal_show_command_blocks);

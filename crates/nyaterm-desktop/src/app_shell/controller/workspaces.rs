@@ -50,6 +50,7 @@ impl DesktopController {
             return;
         }
         self.screen_locked = locked;
+        self.request_tray_refresh(cx);
         self.idle_lock.reason = reason;
         self.idle_lock.suspend();
         self.request_idle_lock_refresh(cx);
@@ -158,6 +159,7 @@ impl DesktopController {
         let flavor = nyaterm_core::app_identity::AppFlavor::current();
         #[cfg(target_os = "linux")]
         let window_decorations = self.effective_window_decorations(cx);
+        let defaults = crate::platform::app_icon::window_options(WindowOptions::default(), cx);
         let handle = cx.open_window_sync(
             WindowOptions {
                 native_child_surfaces: cfg!(target_os = "windows"),
@@ -172,7 +174,7 @@ impl DesktopController {
                 window_decorations: Some(window_decorations),
                 window_bounds: Some(placement.window_bounds),
                 display_id: placement.display_id,
-                ..Default::default()
+                ..defaults
             },
             move |window, cx| {
                 #[cfg(target_os = "linux")]
@@ -224,6 +226,7 @@ impl DesktopController {
         }
         if activate || self.most_recent_workspace_id.is_none() {
             self.most_recent_workspace_id = Some(workspace_id);
+            self.request_tray_refresh(cx);
         }
         if activate {
             let _ = handle.update(cx, |_, window, cx| {
@@ -320,12 +323,14 @@ impl DesktopController {
             show_window(window, cx);
         });
         self.most_recent_workspace_id = Some(workspace_id);
+        self.request_tray_refresh(cx);
         true
     }
 
-    pub fn mark_active(&mut self, workspace_id: WorkspaceId) {
+    pub fn mark_active(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
         if self.windows.contains_key(&workspace_id) {
             self.most_recent_workspace_id = Some(workspace_id);
+            self.request_tray_refresh(cx);
             self.device_windows.most_recent_workspace_id = Some(workspace_id);
             self.auto_sync.focused();
         }
@@ -397,6 +402,7 @@ impl DesktopController {
                 });
                 if shown {
                     self.most_recent_workspace_id = Some(owner);
+                    self.request_tray_refresh(cx);
                     // Opening a tab can call back into the controller. Leave both
                     // the controller and requesting app borrows before revealing it.
                     let controller = cx.weak_entity();
@@ -489,6 +495,8 @@ impl DesktopController {
             return false;
         }
         self.process_quitting = true;
+        #[cfg(windows)]
+        self.system_shutdown.publish(true, cx);
         self.idle_lock.suspend();
         self.auto_sync.operations.pause_and_cancel();
         true
@@ -497,6 +505,8 @@ impl DesktopController {
     pub fn cancel_process_quit(&mut self, cx: &mut Context<Self>) {
         self.restart.cancel();
         self.process_quitting = false;
+        #[cfg(windows)]
+        self.system_shutdown.publish(false, cx);
         self.request_idle_lock_refresh(cx);
         self.auto_sync.operations.resume();
     }

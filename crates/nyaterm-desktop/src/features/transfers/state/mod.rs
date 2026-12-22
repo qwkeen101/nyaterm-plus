@@ -158,6 +158,7 @@ pub(in crate::features) struct TransferBrowserView<'a> {
     pub sort_column: FileBrowserSortColumn,
     pub sort_direction: FileBrowserSortDirection,
     pub column_widths: TransferBrowserColumnWidths,
+    pub manual_columns: &'a [FileBrowserSortColumn],
     pub column_resize: &'a Option<TransferBrowserColumnResizeState>,
     pub selected_remote_path: &'a Option<String>,
     pub selected_remote_paths: &'a HashSet<String>,
@@ -209,6 +210,7 @@ pub(super) struct TransferBrowserState {
     pub(super) sort_column: FileBrowserSortColumn,
     pub(super) sort_direction: FileBrowserSortDirection,
     pub(super) column_widths: TransferBrowserColumnWidths,
+    pub(super) manual_columns: Vec<FileBrowserSortColumn>,
     pub(super) column_resize: Option<TransferBrowserColumnResizeState>,
     pub(super) selected_remote_path: Option<String>,
     pub(super) selected_remote_paths: HashSet<String>,
@@ -440,6 +442,7 @@ impl TransferFeatureState {
                 sort_column: FileBrowserSortColumn::Name,
                 sort_direction: FileBrowserSortDirection::Ascending,
                 column_widths: TransferBrowserColumnWidths::default(),
+                manual_columns: Vec::new(),
                 column_resize: None,
                 selected_remote_path: None,
                 selected_remote_paths: HashSet::new(),
@@ -1469,6 +1472,7 @@ impl TransferFeatureState {
         self.external_sync.windows.get(prompt_id)?.handle()
     }
 
+    #[cfg_attr(not(any(target_os = "linux", target_os = "freebsd")), allow(dead_code))]
     pub(in crate::features) fn owns_external_sync_window(
         &self,
         handle: gpui::AnyWindowHandle,

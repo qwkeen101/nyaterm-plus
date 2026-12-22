@@ -112,6 +112,9 @@ impl NyaTermApp {
             ConnectionEditorValidationError::AndroidHostInvalid => {
                 t!("android.errors.hostInvalid").into()
             }
+            ConnectionEditorValidationError::AndroidDirectoryNul => {
+                t!("android.errors.directoryNul").into()
+            }
             ConnectionEditorValidationError::AndroidDirectoryInvalid => {
                 t!("android.errors.directoryInvalid").into()
             }
@@ -296,6 +299,7 @@ impl NyaTermApp {
             rdp_clipboard: RdpClipboardSettings::default(),
             rdp_redirection: nyaterm_core::RdpRedirectionSettings::default(),
             rdp_reconnect: RdpReconnectSettings::default(),
+            rdp_swap_control_command: false,
 
             vnc_security: VncSecuritySettings::default(),
             vnc_display: VncDisplaySettings::default(),
@@ -386,6 +390,7 @@ impl NyaTermApp {
             telnet_auto_login_failure_prompt_regex: String::new(),
             telnet_auto_login_max_retries: "0".to_string(),
             post_login_enabled: false,
+            post_login_interpret_escapes: false,
             post_login_command: String::new(),
             post_login_delay_ms: "1000".to_string(),
             recording: None,
@@ -504,6 +509,66 @@ impl NyaTermApp {
                 }
             }
         }
+        cx.notify();
+    }
+
+    /// Open the editor with basic information already filled in.
+    ///
+    /// This exists for callers that know the target already (the host scan's
+    /// "create connection" cells). It derives the draft exactly like "new
+    /// connection" — kind preparation, stored default session settings, then the
+    /// user's save/save-and-connect behaviour — and only overwrites the identity
+    /// and addressing fields afterwards, so nothing else about a new connection
+    /// changes.
+    pub(in crate::features) fn open_connection_editor_prefilled(
+        &mut self,
+        seed: crate::models::ConnectionEditorSeed,
+        cx: &mut Context<Self>,
+    ) {
+        self.refresh_connection_auth_catalog(cx);
+        let connect_after_save = self.connection_editor_connect_after_save(None, false);
+        let base = self.new_connection_editor_state(None, connect_after_save);
+        let mut editor =
+            crate::features::connections::state::ConnectionFeatureState::prepare_editor_kind(
+                base, seed.kind,
+            );
+        self.apply_default_session_settings(&mut editor, cx);
+
+        editor.kind = seed.kind;
+        if let Some(host) = seed.host {
+            editor.host = host;
+        }
+        if let Some(url) = seed.url {
+            editor.browser_url = url;
+        }
+        if let Some(port) = seed.port {
+            editor.port = port.to_string();
+        }
+        if let Some(name) = seed.name {
+            editor.name = name;
+        }
+
+        let android = editor.kind == ConnectionKindTab::Adb;
+        let mtp = editor.android_mtp;
+        if editor.kind == ConnectionKindTab::Serial {
+            self.request_connection_serial_ports_refresh(cx);
+        }
+        self.connection_state.begin_editor(editor);
+        if android {
+            if mtp {
+                self.discover_mtp_devices(cx);
+            } else {
+                self.prepare_android_editor_tracker(cx);
+            }
+        }
+        self.reconcile_open_editor_password_source();
+        if self.security_secrets_locked() {
+            self.connection_state.clear_editor_secrets(cx);
+        }
+        self.connection_state.build_editor_fields(cx);
+        self.shell
+            .set_status(t!("dialog.connectionEditorOpened").to_string());
+        self.open_connection_editor_window(cx);
         cx.notify();
     }
 

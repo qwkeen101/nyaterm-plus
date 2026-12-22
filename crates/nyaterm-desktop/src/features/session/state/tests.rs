@@ -665,7 +665,7 @@ impl gpui::Render for FailureViewHost {
 }
 
 #[test]
-fn selected_failed_and_retry_tabs_replace_the_previous_tab_highlight() {
+fn switching_tabs_moves_the_highlight_without_shifting_tab_bounds() {
     use crate::features::test_support::editor_document;
     use crate::models::{QuickSwitchItem, WorkspaceTabId};
     use gpui::VisualTestContext;
@@ -739,10 +739,15 @@ fn selected_failed_and_retry_tabs_replace_the_previous_tab_highlight() {
             assert_eq!(selected, ["failure"]);
         });
         let bounds = cx.debug_bounds(formal_tab).unwrap();
+        let failed_bounds = cx.debug_bounds("failed-session-tab-failure").unwrap();
         cx.simulate_click(bounds.center(), Default::default());
         draw_and_assert(cx, formal_highlight, &["failed-session-tab-active-failure"]);
-        let bounds = cx.debug_bounds("failed-session-tab-failure").unwrap();
-        cx.simulate_click(bounds.center(), Default::default());
+        assert_eq!(cx.debug_bounds(formal_tab), Some(bounds));
+        assert_eq!(
+            cx.debug_bounds("failed-session-tab-failure"),
+            Some(failed_bounds)
+        );
+        cx.simulate_click(failed_bounds.center(), Default::default());
         draw_and_assert(cx, "failed-session-tab-active-failure", &[formal_highlight]);
         app.update(cx, |app, cx| {
             let failed = app.session.start.take_failed_for_retry("failure").unwrap();
@@ -1114,7 +1119,7 @@ fn remote_desktop_metadata(connection_id: &str) -> SessionRuntimeMetadata {
         ssh_multiplex_key: None,
         source_connection_id: Some(connection_id.to_string()),
         ai_execution_profile: AiExecutionProfile::Posix,
-        launch_config: SessionLaunchConfig::Rdp(rdp_session_config("rdp")),
+        launch_config: SessionLaunchConfig::Rdp(rdp_session_config("rdp").into()),
         disconnected: false,
     }
 }
@@ -1373,12 +1378,27 @@ fn no_totp_clock_without_a_code_on_screen() {
     );
 }
 
+#[test]
+fn password_change_only_accepts_matching_nonempty_responses() {
+    let mut state = totp_prompt_for_test(30);
+    state.request.password_change = true;
+    state.responses = vec![String::new(); 2];
+    assert!(!state.can_submit());
+    state.responses[0] = "fixture".into();
+    state.responses[1] = "different".into();
+    assert!(!state.can_submit());
+    state.responses[1] = "fixture".into();
+    assert!(state.can_submit());
+}
+
 fn totp_prompt_for_test(period: u64) -> KeyboardInteractivePromptState {
     let (response_tx, _response_rx) = mpsc::channel();
     // The receiver is dropped, which is fine: these tests never send a response.
     KeyboardInteractivePromptState {
         id: "keyboard-totp".to_string(),
         request: SshKeyboardInteractiveRequest {
+            server: Default::default(),
+            password_change: false,
             host: "example.test".to_string(),
             port: 22,
             username: "nya".to_string(),
@@ -1413,6 +1433,8 @@ fn otp_missing_entry_preserves_manual_timing_but_clears_refresh_timing() {
     prompts.activate_keyboard_interactive(KeyboardInteractivePromptState {
         id: "keyboard-1".to_string(),
         request: SshKeyboardInteractiveRequest {
+            server: Default::default(),
+            password_change: false,
             host: "example.test".to_string(),
             port: 22,
             username: "nya".to_string(),

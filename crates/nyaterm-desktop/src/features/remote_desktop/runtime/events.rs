@@ -13,7 +13,6 @@ use nyaterm_remote_desktop::{
     VncRuntimeEvent, VncServerCapabilities, VncSessionState,
 };
 use nyaterm_store::StoreDomain;
-#[cfg(windows)]
 use nyaterm_ui::NyaDialogWindowExt as _;
 use std::time::{Duration, Instant};
 
@@ -388,12 +387,18 @@ impl NyaTermApp {
         };
         #[cfg(not(windows))]
         let mut dirty = false;
-        // Browser tabs drive on every platform that can host a webview; the
-        // RDP overlay above is Windows-only, so other platforms never obscure.
+        // Browser tabs drive on every platform that can host a webview. The RDP
+        // overlay above is Windows-only, so everyone else asks the shared root
+        // state: a dialog, a popup, or an overlay that blocks workspace focus
+        // (quick switch, screen lock, the quit confirmation) covers the page,
+        // and a native child window cannot be painted over, so it has to go.
         #[cfg(not(windows))]
         if nyaterm_core::browser::platform_supports_embedded(nyaterm_core::browser::host_platform())
         {
-            dirty |= self.drive_browser_tabs(window, false, cx);
+            let dialog =
+                window.has_active_nya_dialog(cx) || nyaterm_ui::nya_popup_is_active(window, cx);
+            let obscured = self.browser_surface_obscured(dialog, cx);
+            dirty |= self.drive_browser_tabs(window, obscured, cx);
         }
         dirty |= self.drive_deferred_rdp_starts(cx);
         dirty |= self.drive_rdp_resize_debounce();
@@ -485,7 +490,7 @@ impl NyaTermApp {
                         session.vnc_key_request = None;
                     }
                     session.vnc_server_capabilities = vnc_server_capabilities;
-                    session.state = state;
+                    session.set_state(state);
                 }
                 if let Some(message) = message {
                     self.shell.set_status(message);
@@ -663,7 +668,7 @@ impl NyaTermApp {
                         session.certificate_request = None;
                     }
                     session.server_capabilities = server_capabilities;
-                    session.state = view_state;
+                    session.set_state(view_state);
                 }
                 if let Some(message) = message {
                     self.shell.set_status(message);
@@ -820,7 +825,7 @@ impl NyaTermApp {
                     && !retried_with_nla
                     && let Some(session) = self.remote_desktop.sessions.get_mut(session_id)
                 {
-                    session.state = RemoteDesktopViewState::Failed;
+                    session.set_state(RemoteDesktopViewState::Failed);
                     cancel_rdp_reconnect_schedule(session);
                 }
                 if !should_reconnect && !retried_with_nla {
@@ -840,7 +845,7 @@ pub(super) fn set_rdp_view_error(
 ) {
     let error = RdpError::new(kind, message);
     session.error = Some(error.into());
-    session.state = RemoteDesktopViewState::Failed;
+    session.set_state(RemoteDesktopViewState::Failed);
 }
 
 pub(super) fn set_remote_view_error(
@@ -848,7 +853,7 @@ pub(super) fn set_remote_view_error(
     error: RemoteDesktopError,
 ) {
     session.error = Some(error);
-    session.state = RemoteDesktopViewState::Failed;
+    session.set_state(RemoteDesktopViewState::Failed);
 }
 
 pub(super) fn vnc_capabilities_for_state(

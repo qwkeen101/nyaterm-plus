@@ -18,6 +18,7 @@ fn command_with_execution_mode(execution_mode: Option<&str>) -> QuickCommand {
         id: "command-1".to_string(),
         label: "Command".to_string(),
         command: "pwd".to_string(),
+        shortcut: None,
         category_id: None,
         description: None,
         color_tag: None,
@@ -943,24 +944,27 @@ fn helper_backed_and_disconnected_sessions_are_never_terminal_sync_targets() {
         app.session
             .metadata_mut(&fixture.ids[1])
             .unwrap()
-            .launch_config = SessionLaunchConfig::Rdp(nyaterm_remote_desktop::RdpSessionConfig {
-            relay: None,
-            backend: Default::default(),
-            windows_authentication: None,
-            name: "RDP".into(),
-            host: "127.0.0.1".into(),
-            port: 3389,
-            username: String::new(),
-            domain: String::new(),
-            password: None,
-            use_nla: false,
-            certificate_policy: Default::default(),
-            administrative_session: false,
-            display: Default::default(),
-            clipboard: Default::default(),
-            reconnect: Default::default(),
-            redirection: Default::default(),
-        });
+            .launch_config = SessionLaunchConfig::Rdp(
+            nyaterm_remote_desktop::RdpSessionConfig {
+                relay: None,
+                backend: Default::default(),
+                windows_authentication: None,
+                name: "RDP".into(),
+                host: "127.0.0.1".into(),
+                port: 3389,
+                username: String::new(),
+                domain: String::new(),
+                password: None,
+                use_nla: false,
+                certificate_policy: Default::default(),
+                administrative_session: false,
+                display: Default::default(),
+                clipboard: Default::default(),
+                reconnect: Default::default(),
+                redirection: Default::default(),
+            }
+            .into(),
+        );
         app.session
             .metadata_mut(&fixture.ids[2])
             .unwrap()
@@ -1838,4 +1842,45 @@ fn command_send_current_never_moves_to_new_focus_or_a_reconnected_instance() {
     fixture.cx.update_entity(&fixture.app, |app, _| {
         assert!(!app.send_command.is_sending())
     });
+}
+
+#[test]
+fn command_send_script_waits_each_round_and_stops_all_targets_during_pause() {
+    use crate::send_command::{SendCommandControlFocus, SendCommandMode, SendCommandTarget};
+    let mut fixture = WireFixture::new(2);
+    fixture.cx.update_entity(&fixture.app, |app, cx| {
+        app.set_send_command_target(SendCommandTarget::AllSessions, cx);
+        app.send_command.set_mode(SendCommandMode::Packet).unwrap();
+        app.send_command.set_interpret_escapes(true);
+        app.send_command.apply_draft("\\pa\\r\\p\nb".into());
+        app.send_command
+            .apply_control_input(SendCommandControlFocus::Count, "2".into());
+        app.send_command
+            .apply_control_input(SendCommandControlFocus::Interval, "1".into());
+        app.send_bottom_command(false, cx);
+        app.send_command.set_interpret_escapes(false);
+        assert!(app.send_command.presentation(cx).interpret_escapes);
+    });
+    fixture.cx.run_until_parked();
+    fixture.assert_wire(0, b"");
+    fixture.assert_wire(1, b"");
+    for (completed, expected) in [
+        (2, b"a\r".as_slice()),
+        (2, b""),
+        (4, b"b"),
+        (4, b""),
+        (6, b"a\r"),
+    ] {
+        fixture.advance();
+        fixture.wait_for_send_command_progress(completed);
+        fixture.assert_wire(0, expected);
+        fixture.assert_wire(1, expected);
+    }
+    fixture
+        .cx
+        .update_entity(&fixture.app, |app, cx| app.stop_send_command(cx));
+    fixture.advance();
+    fixture.advance();
+    fixture.assert_wire(0, b"");
+    fixture.assert_wire(1, b"");
 }

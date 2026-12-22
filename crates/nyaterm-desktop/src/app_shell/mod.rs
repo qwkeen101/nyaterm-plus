@@ -173,7 +173,9 @@ impl AppShell {
         let controller = self.controller.clone();
         let activation_subscription = cx.observe_window_activation(window, move |_, window, cx| {
             if window.is_window_active() {
-                controller.update(cx, |controller, _| controller.mark_active(workspace_id));
+                controller.update(cx, |controller, cx| {
+                    controller.mark_active(workspace_id, cx)
+                });
             }
             native_menu::request_refresh(cx);
         });
@@ -287,6 +289,12 @@ impl AppShell {
     }
 
     fn begin_bootstrap(&mut self, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        if self.app.is_some() {
+            self.controller.update(cx, |controller, cx| {
+                controller.forget_session_activity(self.workspace_id, cx)
+            });
+        }
         self.app = None;
         self.lifecycle = AppShellLifecycle::Loading;
         let controller = self.controller.clone();
@@ -438,6 +446,44 @@ impl AppShell {
         if cfg!(target_os = "macos") {
             self._subscriptions
                 .push(cx.observe(&app, |_, _, cx| native_menu::request_refresh(cx)));
+        }
+        let mut appearance = app.read(cx).icon_system_appearance();
+        self.controller.update(cx, |controller, cx| {
+            controller.icon_appearance_changed(appearance, cx)
+        });
+        self._subscriptions
+            .push(cx.observe(&app, move |shell, app, cx| {
+                let current = app.read(cx).icon_system_appearance();
+                if appearance != current {
+                    appearance = current;
+                    shell.controller.update(cx, |controller, cx| {
+                        controller.icon_appearance_changed(current, cx)
+                    });
+                }
+            }));
+        let mut tray_key = app.read(cx).tray_change_key();
+        let mut tray_locale = rust_i18n::locale().to_string();
+        self._subscriptions
+            .push(cx.observe(&app, move |shell, app, cx| {
+                let key = app.read(cx).tray_change_key();
+                let locale = rust_i18n::locale();
+                if key == tray_key && *locale == tray_locale {
+                    return;
+                }
+                tray_key = key;
+                tray_locale = locale.to_string();
+                shell
+                    .controller
+                    .update(cx, |controller, cx| controller.request_tray_refresh(cx));
+            }));
+        self.controller
+            .update(cx, |controller, cx| controller.request_tray_refresh(cx));
+        #[cfg(windows)]
+        {
+            let sender = self.controller.read(cx).session_activity_sender();
+            app.update(cx, |app, _| {
+                app.observe_session_activity(self.workspace_id, sender)
+            });
         }
         self.app = Some(app);
         let update_subscription = cx.observe(&update_store, move |this, _, cx| {
@@ -1296,7 +1342,7 @@ fn build_title_menu_bar(
                     .unwrap_or_default()
             },
         )
-        .min_width(px(220.))
+        .min_width(px(if menu == TitleMenu::Help { 180. } else { 220. }))
         .on_open(move |_, cx| {
             _ = open_app.update(cx, |app, cx| {
                 app.prepare_title_menu(cx);

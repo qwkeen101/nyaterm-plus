@@ -89,7 +89,7 @@ pub(in crate::features::pages::tunnels) fn proxy_latency_badge(
         .py(px(1.))
         .bg(rgba((color << 8) | 0x22))
         .font_family(crate::features::shell::gpui_code_font_family())
-        .text_size(px(10.))
+        .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
         .text_color(rgb(color))
         .child(label)
 }

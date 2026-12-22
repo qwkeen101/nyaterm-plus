@@ -105,11 +105,15 @@ impl NyaTermApp {
                     .flex_col()
                     .items_center()
                     .gap_2()
-                    .child(nyaterm_app_icon(palette, 96.))
+                    .child(nyaterm_app_icon(
+                        palette,
+                        &self.settings.summary().app_icon_color,
+                        96.,
+                    ))
                     .child(
                         div()
-                            .text_size(px(18.))
-                            .font_weight(FontWeight(700.))
+                            .text_size(nyaterm_ui::typography::UI_PAGE_TITLE_REMS)
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(palette.text))
                             .child(nyaterm_core::app_identity::AppFlavor::current().display_name()),
                     )
@@ -124,7 +128,7 @@ impl NyaTermApp {
                 div()
                     .px_3()
                     .text_xs()
-                    .line_height(px(18.))
+                    .line_height(nyaterm_ui::typography::UI_CAPTION_LINE)
                     .text_center()
                     .text_color(rgb(palette.text_muted))
                     .child(t!("about.description")),
@@ -184,7 +188,7 @@ impl NyaTermApp {
                                 .items_start()
                                 .gap_4()
                                 .text_xs()
-                                .line_height(px(18.))
+                                .line_height(nyaterm_ui::typography::UI_CAPTION_LINE)
                                 .child(
                                     div()
                                         .flex_shrink_0()

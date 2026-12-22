@@ -2,6 +2,7 @@
 
 use super::persistence::SettingsPersistenceDomain;
 use super::{SettingsFeatureState, UiLayoutSettingsUpdate};
+use nyaterm_core::models::settings::normalize_terminal_scrollback_lines;
 use nyaterm_core::{
     ExistingFileBehavior, RecordingMode, RecordingRotationPolicy, TransferBrowserViewMode,
 };
@@ -113,6 +114,9 @@ impl SettingsFeatureState {
     }
     pub(in crate::features) fn toggle_minimize_to_tray(&mut self) {
         self.summary.minimize_to_tray = !self.summary.minimize_to_tray;
+    }
+    pub(in crate::features) fn set_launch_at_login(&mut self, enabled: bool) {
+        self.summary.launch_at_login = enabled;
     }
     pub(in crate::features) fn set_diagnostics_level(&mut self, level: &str) -> bool {
         let level = match level {
@@ -232,6 +236,14 @@ impl SettingsFeatureState {
     pub(in crate::features) fn toggle_x11_clipboard(&mut self) {
         self.summary.x11_clipboard = !self.summary.x11_clipboard;
     }
+    pub(in crate::features) fn set_default_local_shell(&mut self, text: String) {
+        self.summary.default_local_shell = text;
+    }
+
+    pub(in crate::features) fn set_default_local_shell_args(&mut self, text: String) {
+        self.summary.default_local_shell_args = text.into();
+    }
+
     pub(in crate::features) fn set_terminal_x11_display(&mut self, text: String) {
         self.summary.x11_display = text;
     }
@@ -258,7 +270,7 @@ impl SettingsFeatureState {
         self.summary.terminal_zebra_stripes_by_row = !self.summary.terminal_zebra_stripes_by_row;
     }
     pub(in crate::features) fn set_terminal_scrollback_lines(&mut self, value: u32) {
-        self.summary.terminal_scrollback_lines = value.clamp(100, 100_000);
+        self.summary.terminal_scrollback_lines = normalize_terminal_scrollback_lines(value);
     }
     pub(in crate::features) fn set_terminal_keep_alive_interval(&mut self, value: u32) {
         self.summary.terminal_keep_alive_interval = value.clamp(0, 600);

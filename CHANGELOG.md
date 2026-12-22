@@ -1,7 +1,7 @@
 # Changelog
 
 Notable changes are grouped by release tag. Unreleased entries, when present,
-cover changes after the latest tag, v2.1.4. Dates follow tagged commits;
+cover changes after the latest tag, v2.1.6. Dates follow tagged commits;
 a tag may exist before its GitHub Release is published.
 
 Version 2.x is the native GPUI desktop application. Version 1.x entries describe
@@ -9,8 +9,118 @@ the earlier Tauri/WebView application, including its historical web beta. The
 1.x stable line and 2.0.0 previews were developed in parallel. Earlier entries
 are preserved from the original changelog and may retain historical release dates.
 
-The documentation site publishes the same releases in English and Simplified Chinese
-in `docs-site/src/data/changelogData.ts`; update both locations when preparing a release.
+The documentation site builds its changelog page from this file. The Simplified
+Chinese edition is `docs-site/i18n/CHANGELOG.zh-CN.md`; update both files when
+preparing a release and keep their releases and sections in step.
+
+## [2.1.7] - 2026-12-21
+
+### Added
+
+- **App icons:** Customize app icon colors in appearance settings, following the theme or choosing a preset, with native icon updates where supported.
+- **Quick commands:** Duplicate commands while retaining their configuration without copying shortcuts; record shortcuts and alternative bindings directly in the editor.
+- **Assets:** Add a separate port column with numeric sorting and search, and refine card address display.
+
+### Fixed
+
+- **SSH terminal:** Upload pasted local files through SFTP and insert remote paths; insert local paths directly in local terminals and improve clipboard image and file detection.
+- **Windows:** Correct NSIS updater installation path handling and modal dialog cursor flicker; improve app icon and shortcut management.
+- **Connections:** Correct duplicate-connection menu labels.
+
+### Performance and stability
+
+- **Terminal keyword highlighting:** Tighten live enhanced-regex backtracking limits and improve cooperative highlighting scans to reduce the impact of complex rules on responsiveness.
+
+### Documentation and localization
+
+- **Website:** Reorganize plugin component categories, search and offline package presentation, and update testimonials.
+- **Localization:** Improve shortcut conflict messages and labels for icon colors and asset ports.
+
+## [2.1.6] - 2026-12-20
+
+### Added
+
+- **Quick commands and terminal macros:** Assign individual keyboard shortcuts with conflict checks against built-in shortcuts and other commands; add a confirmed Clear All action to the quick commands panel.
+- **Local terminal:** Configure the default shell, executable path and startup arguments, and select a shell using the `--shell` command-line option.
+- **Windows:** Add launch at login and system shutdown protection for active terminal or remote desktop sessions, with improved session cleanup during shutdown.
+- **Assets:** Add a shortcut to the assets workspace.
+- **AI:** Add a toggle to disable automatic terminal error detection.
+- **Themes:** Add the built-in Nya Dark and Nya Light themes.
+
+### Fixed
+
+- **SSH:** Improve authentication failure feedback and password-change handling for clearer login interactions.
+- **SPICE:** Improve state synchronization and input handling during capability transitions.
+- **AI:** Convert clipboard bitmaps to PNG before checking attachment size to avoid incorrectly rejecting images.
+- **Android:** Improve device directory hints and validation.
+- **Workspace:** Keep tab widths stable when switching tabs.
+
+### Performance and stability
+
+- **Terminal:** Reduce snapshot, keyword highlighting, search and input processing overhead.
+- **Remote desktop:** Avoid unnecessary tile scans for individual display updates and acknowledgments.
+- **Desktop and network tools:** Reduce idle scheduling, polling and redundant redraws.
+- **Dependencies:** Synchronize GPUI, GPUI Kit, SSH and native protocol component revisions.
+
+### UI and interaction
+
+- **AI:** Unify composer controls, keep execution permissions visible, and improve model selection, popup anchoring and header button spacing.
+- **Terminal and global UI:** Improve scrollbar contrast, layout scaling, theme contrast and quick command icons; simplify settings and connection descriptions.
+
+### Documentation and localization
+
+- **Website:** Refresh the home page and navigation, add download and plugin pages, and improve testimonials.
+- **Changelog:** Build the documentation site's changelog directly from English and Chinese Markdown files to keep release histories synchronized.
+- **Documentation and translations:** Expand SSH authentication documentation and improve embedded browser error messages and localized UI text.
+
+## [2.1.5] - 2026-12-19
+
+### Added
+
+- **Network tools:** Add Ping sweep, network discovery and single-host port scan for connectivity and service status checks on authorized networks.
+- **Terminal:** Support unlimited scrollback via terminal settings.
+- **Terminal keyword highlighting:** Add automatic enhanced-regex fallback for look-around and backreferences, with a linear-only option (#1406).
+- **Command sending:** Add optional escape parsing for text sending and SSH, Mosh and ET post-login commands, including control characters and pauses; off by default, saved per tab or connection.
+- **RDP:** Add a per-connection Command/Control swap option on macOS (#1549).
+- **Security settings:** Add collapsible search in security tabs.
+
+### Fixed
+
+- **Embedded browser:** Fix page visibility in unfocused split panes, window visibility changes, overlays and tab drag previews; improve macOS keyboard focus and shortcuts, rejecting stale tab actions.
+- **Embedded browser:** Improve certificate failure feedback and handling of certificate exceptions after helper recreation.
+- **SSH:** Prefer keyboard-interactive for password authentication when offered and retain an unused saved password after OTP, improving multifactor login compatibility.
+- **SFTP:** Preserve symbolic links when editing remote files through them, verify regular-file replacement targets, and trim surrounding whitespace from typed browser paths.
+- **RDP:** Honor the backend specified by the session configuration and distinguish native Windows RDP logoff and disconnect messages.
+- **AI:** Restore keyboard navigation in prompt pickers.
+- **Settings and terminal:** Fix reentrant keyword-rule saves and stale asynchronous settings callbacks after edits or retries.
+
+### Performance
+
+- **Network tools:** Read neighbor tables natively on Windows, macOS and Linux, reducing subprocess use; improve hostname resolution, timing, cancellation and shutdown cleanup.
+- **Keyword highlighting:** Move regex compilation off the render path, prefer the linear engine and bound enhanced matching work.
+
+### Changed
+
+- **Desktop UI:** Make more text, forms, menus and layouts follow the configured UI font size; refresh activity, settings, menu and connection icons, including a Windows icon.
+- **Command history:** Introduce tabbed filters and compact rows with an AI execution indicator and tooltip.
+- **Inputs and rename:** Refine single-line cursor behavior and rename dialog selection.
+- **Security and transfers:** Identify requested actions in master-password prompts; clarify upload menu scopes and screen-reader hints, and localize upload cancellation.
+
+### Internationalization
+
+- Update terminal regex and command escape documentation and seven locales for services, network tools, transfers and RDP.
+
+### Contributors
+
+- @fonaix: Add network diagnostic tools, enhanced keyword regex and RDP key options; improve embedded browser visibility and keyboard interaction (PR #1563, PR #1584).
+- @lumpenop: Preserve SFTP editor symbolic links and trim typed browser paths (PR #1583, PR #1588).
+- @cpf23333: Improve upload menu hints and localize native Windows RDP disconnect reasons (PR #1555, PR #1567).
+- @Roger-Wang04: Improve SSH keyboard-interactive password compatibility (PR #1562).
+
+### Compatibility
+
+- Unlimited scrollback increases memory usage with continuous output; retain a finite limit for long-running, noisy sessions.
+- Escape parsing in command sending and post-login commands is off by default; review existing backslashes before enabling it.
 
 ## [2.1.4] - 2026-12-16
 
@@ -1764,13 +1874,115 @@ in `docs-site/src/data/changelogData.ts`; update both locations when preparing a
 
 ## [1.0.0] - 2026-05-06
 
+### Added
+
+- **terminal-ai:** Add AI output capture in XTerminal with marker-based command execution capture.
+- **connections:** Enhance connection management with recent connection tracking and matching localization strings.
+- **downloads:** Enhance download platform management with architecture support and dynamic release asset fetching.
+- **release:** Add Cloudflare R2 publishing and GitHub Actions workflows for release asset publishing.
+- **branding:** Update the NyaTerm logo SVG with a new gradient and eye cutout mask.
+
+### Changed
+
+- **shell:** Remove PowerShell support from ShellKind and related shell handling logic.
+- **branding:** Replace Dragonfly references with NyaTerm across documentation and the codebase.
+- **updater:** Update the Tauri updater endpoint for improved version fetching.
+- **deps:** Add strip-ansi-escapes and vte dependencies for more reliable terminal output handling.
+- **ci:** Clean up obsolete debug publishing workflows.
+
+### Fixed
+
+- **workflow:** Download GitHub Release assets during the publishing workflow.
+- **workflow:** Add the TAG environment variable to the build-release workflow.
+
+### Documentation
+
+- **homepage:** Update home page images for dark and light themes.
+
 ## [0.9.0] - 2026-04-30
+
+### Added
+
+- **ai-assistant:** Integrate the AI Assistant into the application, including terminal and file explorer actions, session history search, grouped sessions, copy selection, and session deletion.
+- **agent:** Add agent mode with command execution, max step and timeout settings, command risk assessment, critical chmod/chown patterns, and a syntax-highlighted step view.
+- **ai-chat:** Enhance AI chat streaming with session handling, cleanup, reasoning content, markdown support, structured output parsing, and improved logging.
+- **storage:** Implement redb-based user data storage with JSON document updates, legacy migration improvements, and remote file reading.
+- **macos:** Add macOS configuration and platform-specific header, child window, and layout adjustments.
+- **update-dialog:** Render release notes as Markdown in the update dialog.
+
+### Changed
+
+- **app-layout:** Restructure the App component, introduce layout components, and streamline AppPanelContent panel rendering.
+- **ai-settings:** Expand AI model listing and settings, simplify file-size settings, sort grouped models, and add AI localization updates.
+- **ssh-form:** Refactor SshForm into tabs for proxy, jump host, and two-factor authentication settings.
+- **ui:** Improve AIAssistantPanel, ModelCombobox, QuickCommands, action tooltips, and thinking text styling.
+- **deps:** Add react-markdown, remark-gfm, react-syntax-highlighter, browserslist, lightningcss, and related dependency updates.
+- **codebase:** Clean up formatting, import ordering, and function signatures across multiple modules.
+
+### Fixed
+
+- **dialogs:** Add cleanup handling for dialog and alert dialog overlays.
+- **ai-assistant:** Improve truncate_preview string truncation and remove the toast notification for text selection.
+- **macos:** Correct titleBarStyle casing in the macOS configuration file.
+- **ssh-form:** Adjust SshForm formatting and dialog import ordering.
+
+### Documentation
+
+- Update configuration storage documentation for the redb-backed data model.
+- Expand documentation to include AI Assistant features and updates.
 
 ## [0.8.5] - 2026-04-28
 
+### Added
+
+- **session-sync:** Implement session synchronization support.
+- **quick-commands:** Add support for sending commands to all users from QuickCommands.
+- **release:** Add workflows to repair latest.json and release updater assets.
+
+### Changed
+
+- **ci:** Update the build-release workflow, repair asset download scripts, and release asset publishing flow.
+- **docs:** Update the homepage URL and add a documentation page link to the header menu.
+- **i18n:** Add synchronization group features and menu option strings in English and Chinese.
+
+### Fixed
+
+- **ci:** Enhance build-release workflow cache cleanup, add libudev-dev to build dependencies, and fix GITHUB_TOKEN indentation.
+- **updater:** Add Tauri updater signing key preparation and improve updater manifest generation.
+
 ## [0.8.4] - 2026-04-27
 
+### Added
+
+- **ssh:** Implement HostKeyVerifyManager for host key verification and known_hosts management.
+- **ssh:** Enhance host key verification logging and add a timeout for verification.
+
+### Changed
+
+- **i18n:** Add SSH host key verification messages in English and Chinese locales.
+
+### Fixed
+
+- **host-key-verification:** Add HostKeyVerifyDialog and integrate host key verification handling in the app.
+
+### Documentation
+
+- Update Docusaurus configuration to handle broken anchors.
+
 ## [0.8.3] - 2026-04-27
+
+### Added
+
+- **terminal:** Implement command suggestion visibility based on shell integration state and terminal mode.
+- **file-explorer:** Add a parent directory entry and update context menu behavior for smoother navigation.
+
+### Changed
+
+- **resource-monitor:** Enhance the resource monitor UI and improve performance metric formatting.
+
+### Documentation
+
+- Add CHANGELOG.md to document notable changes for version 0.8.2.
 
 ## [0.8.2] - 2026-04-23
 

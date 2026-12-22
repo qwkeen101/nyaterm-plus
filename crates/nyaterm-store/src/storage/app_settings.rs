@@ -7,7 +7,7 @@
 
 use nyaterm_core::models::settings::{
     TERMINAL_LETTER_SPACING_TENTHS, TERMINAL_LINE_HEIGHT_PERCENT, TerminalWrapMode,
-    default_terminal_line_height_percent,
+    default_terminal_line_height_percent, normalize_terminal_scrollback_lines,
 };
 use nyaterm_core::models::window_decoration::WindowDecoration;
 use nyaterm_core::models::window_material::{WindowMaterial, default_window_background_opacity};
@@ -49,6 +49,18 @@ fn startup_mode_from_document(
             serde_json::Value::Bool(json_bool(value, &["general", "startup_restore"], false))
         })
         .into()
+}
+
+fn read_app_icon_color(
+    value: &serde_json::Value,
+) -> Result<nyaterm_core::themes::appearance::AppIconColor, StorageError> {
+    match json_path(value, &["appearance", "app_icon_color"]) {
+        None => Ok(Default::default()),
+        Some(serde_json::Value::String(raw)) => Ok(raw.clone().into()),
+        Some(_) => Err(StorageError::InvalidData(
+            "appearance.app_icon_color must be a string".into(),
+        )),
+    }
 }
 
 pub(super) fn read_theme_preferences(
@@ -126,6 +138,7 @@ impl ConnectionStore {
             read_window_appearance(&value)?;
         let (theme_mode, light_theme, dark_theme) = read_theme_preferences(&value)?;
         Ok(AppSettingsSummary {
+            app_icon_color: read_app_icon_color(&value)?,
             theme_mode,
             light_theme,
             dark_theme,
@@ -254,6 +267,13 @@ impl ConnectionStore {
                 false,
             ),
             font_smoothing: json_bool(&value, &["appearance", "font_smoothing"], false),
+            default_local_shell: json_string(&value, &["terminal", "default_local_shell"], ""),
+            default_local_shell_args: json_string(
+                &value,
+                &["terminal", "default_local_shell_args"],
+                "",
+            )
+            .into(),
             x11_display: json_string(&value, &["terminal", "x11_display"], ""),
             x11_mode: nyaterm_core::x11::X11Mode::parse(&json_string(
                 &value,
@@ -261,8 +281,11 @@ impl ConnectionStore {
                 "auto",
             )),
             x11_clipboard: json_bool(&value, &["terminal", "x11_clipboard"], false),
-            terminal_scrollback_lines: json_u32(&value, &["terminal", "scrollback_lines"], 5000)
-                .clamp(100, 100_000),
+            terminal_scrollback_lines: normalize_terminal_scrollback_lines(json_u32(
+                &value,
+                &["terminal", "scrollback_lines"],
+                5000,
+            )),
             terminal_bell_enabled: json_bool(&value, &["terminal", "bell_enabled"], true),
             terminal_tab_bell_enabled: json_bool(&value, &["terminal", "tab_bell_enabled"], true),
             terminal_tab_activity_enabled: json_bool(
@@ -773,6 +796,7 @@ impl ConnectionStore {
                 true,
             ),
             minimize_to_tray: json_bool(&value, &["general", "minimize_to_tray"], false),
+            launch_at_login: json_bool(&value, &["general", "launch_at_login"], false),
             confirm_on_close: json_bool(&value, &["general", "confirm_on_close"], true),
             action_layouts: json_path(&value, &["general", "action_layouts"])
                 .cloned()
@@ -1368,6 +1392,7 @@ impl ConnectionStore {
         let mut value = self.load_settings_value()?;
         read_window_appearance(&value)?;
         read_theme_preferences(&value)?;
+        read_app_icon_color(&value)?;
         // Preserve a newer representation when the safe default is unchanged.
         let unsupported_line_roles =
             json_path(&value, &["ui", "highlight_line_roles"]).is_some_and(|raw| !raw.is_boolean());
@@ -1384,6 +1409,11 @@ impl ConnectionStore {
             settings.window_decorations.as_str().to_owned(),
         );
         set_nested_json_string(&mut value, &["appearance", "theme"], settings.theme.clone());
+        set_nested_json_string(
+            &mut value,
+            &["appearance", "app_icon_color"],
+            settings.app_icon_color.as_str().to_owned(),
+        );
         set_nested_json_string(
             &mut value,
             &["appearance", "theme_mode"],
@@ -1608,6 +1638,18 @@ impl ConnectionStore {
         settings: &AppSettingsSummary,
     ) -> Result<AppSettingsSummary, StorageError> {
         let mut value = self.load_settings_value()?;
+        for (key, text) in [
+            ("default_local_shell", settings.default_local_shell.as_str()),
+            (
+                "default_local_shell_args",
+                settings.default_local_shell_args.expose_secret(),
+            ),
+        ] {
+            let path = ["terminal", key];
+            if !text.is_empty() || json_path(&value, &path).is_some_and(|raw| raw.is_string()) {
+                set_nested_json_string(&mut value, &path, text.to_owned());
+            }
+        }
         // An unsupported future value must survive unrelated terminal edits.
         for (key, enabled, default) in [
             ("bell_enabled", settings.terminal_bell_enabled, true),
@@ -1646,7 +1688,9 @@ impl ConnectionStore {
         set_nested_json_value(
             &mut value,
             &["terminal", "scrollback_lines"],
-            serde_json::Value::from(settings.terminal_scrollback_lines.clamp(100, 100_000)),
+            serde_json::Value::from(normalize_terminal_scrollback_lines(
+                settings.terminal_scrollback_lines,
+            )),
         );
         set_nested_json_string(
             &mut value,
@@ -1981,6 +2025,11 @@ impl ConnectionStore {
             &mut value,
             &["general", "minimize_to_tray"],
             serde_json::Value::Bool(settings.minimize_to_tray),
+        );
+        set_nested_json_value(
+            &mut value,
+            &["general", "launch_at_login"],
+            serde_json::Value::Bool(settings.launch_at_login),
         );
         set_nested_json_value(
             &mut value,
@@ -3237,5 +3286,90 @@ mod language_tests {
         assert!(!language_configured(&json!({"ui": {"language": 1}})));
         assert!(language_configured(&json!({"ui": {"language": "en"}})));
         assert!(language_configured(&json!({"ui": {"language": "zh-CN"}})));
+    }
+}
+
+#[cfg(test)]
+mod local_shell_tests {
+    use super::ConnectionStore;
+    use nyaterm_core::portable_snapshot::{
+        preserve_device_local_sync_settings, project_sync_settings,
+    };
+    use nyaterm_core::test_support::TestTempDir;
+
+    #[test]
+    fn icon_colors_default_on_legacy_settings_and_survive_appearance_edits() {
+        use nyaterm_core::themes::appearance::AppIconColor;
+        let dir = TestTempDir::new("nyaterm-icon-color");
+        let store = ConnectionStore::open(dir.path()).unwrap();
+        store
+            .save_settings_value(&serde_json::json!({"appearance":{"theme":"github-dark"}}))
+            .unwrap();
+        let mut settings = store.load_app_settings_summary().unwrap();
+        assert_eq!(settings.app_icon_color, AppIconColor::Theme);
+        for color in AppIconColor::CHOICES
+            .into_iter()
+            .chain([AppIconColor::Unknown("future".into())])
+        {
+            settings.app_icon_color = color.clone();
+            store.save_appearance_settings(&settings).unwrap();
+            assert_eq!(
+                store.load_app_settings_summary().unwrap().app_icon_color,
+                color
+            );
+        }
+        let malformed = serde_json::json!({"appearance":{"app_icon_color":{"version":2}}});
+        store.save_settings_value(&malformed).unwrap();
+        assert!(store.save_appearance_settings(&settings).is_err());
+        assert_eq!(store.load_settings_value().unwrap(), malformed);
+    }
+
+    #[test]
+    fn default_local_shell_is_device_local_and_survives_a_native_backup() {
+        let source = TestTempDir::new("nyaterm-shell-settings");
+        let target = TestTempDir::new("nyaterm-shell-restored");
+        let backup = TestTempDir::new("nyaterm-shell-backup");
+        let path = backup.path().join("settings.nya");
+        {
+            let store = ConnectionStore::open(source.path()).unwrap();
+            store
+                .save_settings_value(&serde_json::json!({"terminal":{"future":42}}))
+                .unwrap();
+            let mut settings = store.load_app_settings_summary().unwrap();
+            assert!(settings.default_local_shell.is_empty());
+            assert!(settings.default_local_shell_args.is_empty());
+            settings.default_local_shell = r"C:\Program Files\PowerShell\7\pwsh.exe".into();
+            settings.default_local_shell_args = "-NoLogo".into();
+            store.save_terminal_settings(&settings).unwrap();
+            let current = store.load_settings_value().unwrap();
+            assert_eq!(current["terminal"]["future"], 42);
+            let mut sync = current.clone();
+            project_sync_settings(&mut sync);
+            for key in ["default_local_shell", "default_local_shell_args"] {
+                assert!(sync["terminal"].get(key).is_none());
+                sync["terminal"][key] = "remote".into();
+            }
+            let mut legacy = sync.clone();
+            preserve_device_local_sync_settings(&mut legacy, &serde_json::json!({}));
+            assert!(legacy["terminal"].get("default_local_shell").is_none());
+            assert!(legacy["terminal"].get("default_local_shell_args").is_none());
+            preserve_device_local_sync_settings(&mut sync, &current);
+            assert_eq!(sync["terminal"], current["terminal"]);
+        }
+        ConnectionStore::export_config_database(source.path(), None, &path).unwrap();
+        ConnectionStore::import_config_database(target.path(), None, &path).unwrap();
+        let restored = ConnectionStore::open(target.path()).unwrap();
+        let mut settings = restored.load_app_settings_summary().unwrap();
+        assert_eq!(
+            settings.default_local_shell,
+            r"C:\Program Files\PowerShell\7\pwsh.exe"
+        );
+        assert_eq!(settings.default_local_shell_args, "-NoLogo");
+        assert!(!format!("{settings:?}").contains("-NoLogo"));
+        settings.default_local_shell.clear();
+        settings.default_local_shell_args = Default::default();
+        let cleared = restored.save_terminal_settings(&settings).unwrap();
+        assert!(cleared.default_local_shell.is_empty());
+        assert!(cleared.default_local_shell_args.is_empty());
     }
 }

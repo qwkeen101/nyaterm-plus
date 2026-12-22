@@ -504,7 +504,7 @@ pub(in crate::features::pages::tunnels) fn network_proxy_editor_content(
         .gap_3()
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                 .text_color(rgb(palette.text_muted))
                 .child(t!("network.proxyDialogDescription")),
         )

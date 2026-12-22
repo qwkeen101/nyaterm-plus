@@ -71,7 +71,7 @@ pub(in crate::features::pages::tunnels) fn proxy_subscriptions_section(
                         .flex_col()
                         .child(
                             div()
-                                .text_size(px(13.))
+                                .text_size(nyaterm_ui::typography::UI_COMPACT_REMS)
                                 .font_weight(FontWeight(600.))
                                 .text_color(rgb(palette.text))
                                 .truncate()
@@ -79,14 +79,14 @@ pub(in crate::features::pages::tunnels) fn proxy_subscriptions_section(
                         )
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                                 .text_color(rgb(palette.text_muted))
                                 .child(meta),
                         )
                         .when_some(update_error, |this, error| {
                             this.child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                                     .text_color(rgb(palette.danger))
                                     .truncate()
                                     .child(error),
@@ -197,7 +197,7 @@ pub(in crate::features::pages::tunnels) fn proxy_subscriptions_section(
                                 div()
                                     .rounded_full()
                                     .px_1()
-                                    .text_size(px(10.))
+                                    .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
                                     .text_color(rgb(palette.text_muted))
                                     .bg(rgba((palette.text_muted << 8) | 0x1f))
                                     .child(count.to_string()),
@@ -369,7 +369,7 @@ pub(in crate::features::pages::tunnels) fn network_proxy_subscription_dialog_con
                                     .gap_2()
                                     .child(
                                         div()
-                                            .text_size(px(12.))
+                                            .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                                             .font_weight(FontWeight(600.))
                                             .text_color(rgb(palette.text))
                                             .truncate()
@@ -382,7 +382,7 @@ pub(in crate::features::pages::tunnels) fn network_proxy_subscription_dialog_con
                                             .px(px(5.))
                                             .py(px(1.))
                                             .bg(rgba((palette.text_muted << 8) | 0x22))
-                                            .text_size(px(10.))
+                                            .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
                                             .text_color(rgb(palette.text_muted))
                                             .child(badge),
                                     )
@@ -394,7 +394,7 @@ pub(in crate::features::pages::tunnels) fn network_proxy_subscription_dialog_con
                                                 .px(px(5.))
                                                 .py(px(1.))
                                                 .bg(rgba((palette.link << 8) | 0x24))
-                                                .text_size(px(10.))
+                                                .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
                                                 .text_color(rgb(palette.link))
                                                 .child(t!("network.subscriptionNodeSaved")),
                                         )
@@ -403,7 +403,7 @@ pub(in crate::features::pages::tunnels) fn network_proxy_subscription_dialog_con
                             .child(
                                 div()
                                     .font_family(crate::features::shell::gpui_code_font_family())
-                                    .text_size(px(10.))
+                                    .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
                                     .text_color(rgb(palette.text_dimmed))
                                     .truncate()
                                     .child(truncate_preview(&endpoint, 64)),
@@ -422,7 +422,7 @@ pub(in crate::features::pages::tunnels) fn network_proxy_subscription_dialog_con
         .gap_3()
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                 .text_color(rgb(palette.text_muted))
                 .child(t!("network.subscriptionDialogDescription")),
         )

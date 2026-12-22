@@ -158,7 +158,7 @@ impl NyaTermApp {
                                 .gap_2()
                                 .child(
                                     div()
-                                        .text_size(px(12.))
+                                        .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                                         .font_weight(FontWeight(600.))
                                         .text_color(rgb(palette.text))
                                         .child(config_label),
@@ -345,7 +345,7 @@ fn network_create_button(
         .items_center()
         .gap_1()
         .rounded_md()
-        .text_size(px(12.))
+        .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
         .text_color(rgb(palette.link))
         .when(enabled, |this| {
             this.cursor_pointer()
@@ -390,14 +390,14 @@ fn network_empty_state(
         )
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                 .font_weight(FontWeight(600.))
                 .text_color(rgb(palette.text))
                 .child(title),
         )
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                 .text_color(rgb(palette.text_dimmed))
                 .child(description),
         )

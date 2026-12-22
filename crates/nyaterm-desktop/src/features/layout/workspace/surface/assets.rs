@@ -8,7 +8,8 @@ use gpui::{
 use nyaterm_core::{
     AssetDisplayLabels, AssetFilterKey, AssetRecord, AssetSortDirection, AssetViewMode,
     SavedConnection, StartWorkspaceMode, build_group_path, format_accelerators,
-    format_asset_address, format_bytes, format_cpu_summary, format_disk_summary,
+    format_asset_address, format_asset_card_address, format_asset_port, format_bytes,
+    format_cpu_summary, format_disk_summary,
 };
 use nyaterm_ui::{
     NyaButton, NyaButtonVariant, NyaCheckbox, NyaContextMenu, NyaHorizontalScrollbar,
@@ -653,7 +654,7 @@ impl NyaTermApp {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .text_size(px(11.))
+            .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
             .font_weight(FontWeight(if active { 600. } else { 500. }))
             .text_color(rgb(if active {
                 palette.primary
@@ -677,6 +678,14 @@ impl NyaTermApp {
     }
 
     fn asset_workspace_state(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        self.asset_workspace_content(true, cx)
+    }
+
+    pub(in crate::features) fn asset_workspace_content(
+        &mut self,
+        include_start_padding: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let palette = self.theme_palette();
         self.start_workspace.sync_group_options_for_catalog(
             self.connection_state.catalog_revisions().1,
@@ -709,7 +718,7 @@ impl NyaTermApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(12.))
+                .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                 .text_color(rgb(palette.text_muted))
                 .child(t!("assets.noResults"))
                 .into_any_element()
@@ -723,7 +732,7 @@ impl NyaTermApp {
             .flex_1()
             .min_h_0()
             .min_w_0()
-            .pt(px(54.))
+            .when(include_start_padding, |this| this.pt(px(54.)))
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -800,7 +809,7 @@ impl NyaTermApp {
                                         .gap_2()
                                         .child(
                                             div()
-                                                .text_size(px(11.))
+                                                .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                                                 .text_color(rgb(palette.text))
                                                 .child(t!(
                                                     "assets.selectedCount",
@@ -840,7 +849,7 @@ impl NyaTermApp {
                             })
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                                     .text_color(rgb(palette.text_muted))
                                     .child(t!("assets.items", count = count)),
                             ),
@@ -938,7 +947,7 @@ impl NyaTermApp {
             .cursor_pointer()
             .flex()
             .items_center()
-            .text_size(px(11.))
+            .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
             .text_color(rgb(if active {
                 palette.primary
             } else {
@@ -980,7 +989,7 @@ impl NyaTermApp {
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis()
-            .text_size(px(11.))
+            .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
             .text_color(rgb(palette.text))
             .child(names)
             .into_any_element()
@@ -1023,6 +1032,7 @@ impl NyaTermApp {
         for (column, label) in [
             (AssetColumn::Name, t!("assets.name")),
             (AssetColumn::Address, t!("assets.address")),
+            (AssetColumn::Port, t!("assets.port")),
             (AssetColumn::ConnectionTime, t!("assets.connectionTime")),
             (AssetColumn::Cpu, t!("assets.cpu")),
             (AssetColumn::Memory, t!("assets.memory")),
@@ -1122,7 +1132,7 @@ impl NyaTermApp {
                         .border_b_1()
                         .border_color(rgb(palette.border))
                         .bg(rgb(palette.section_header))
-                        .text_size(px(11.))
+                        .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                         .text_color(rgb(palette.text_muted))
                         .child(t!("assets.actions")),
                 )
@@ -1177,11 +1187,10 @@ impl NyaTermApp {
                 }
             })
             .unwrap_or(" ↕");
+        let sort_selector = format!("asset-sort-{}", column.sort_key().as_str());
         div()
-            .id(SharedString::from(format!(
-                "asset-sort-{}",
-                column.sort_key().as_str()
-            )))
+            .id(SharedString::from(sort_selector.clone()))
+            .debug_selector(move || sort_selector.clone())
             .relative()
             .w(px(self.start_workspace.column_width(column)))
             .h_full()
@@ -1190,7 +1199,7 @@ impl NyaTermApp {
             .flex()
             .items_center()
             .cursor_pointer()
-            .text_size(px(11.))
+            .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
             .font_weight(FontWeight(500.))
             .text_color(rgb(if active {
                 palette.primary
@@ -1202,7 +1211,14 @@ impl NyaTermApp {
                 this.persist_ui_layout();
                 cx.notify();
             }))
-            .child(format!("{}{indicator}", label.into()))
+            .child(
+                div()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(format!("{}{indicator}", label.into())),
+            )
             .child(
                 div()
                     .absolute()
@@ -1229,7 +1245,7 @@ impl NyaTermApp {
         index: usize,
         record: AssetRecord,
         labels: &AssetDisplayLabels,
-        widths: &[f32; 7],
+        widths: &[f32; AssetColumn::ALL.len()],
         min_table_width: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1245,6 +1261,7 @@ impl NyaTermApp {
             .cloned();
         let values = [
             format_asset_address(&connection, labels),
+            format_asset_port(&connection, labels),
             format_last_used_ms(connection.last_used_at_ms),
             format_cpu_summary(asset, labels),
             format_bytes(asset.and_then(|value| value.memory_bytes), labels),
@@ -1304,7 +1321,7 @@ impl NyaTermApp {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
-                                    .text_size(px(11.))
+                                    .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                                     .text_color(rgb(palette.text))
                                     .child(connection.name.clone()),
                             )
@@ -1314,7 +1331,7 @@ impl NyaTermApp {
                                     .overflow_hidden()
                                     .whitespace_nowrap()
                                     .text_ellipsis()
-                                    .text_size(px(10.))
+                                    .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
                                     .text_color(rgb(palette.text_dimmed))
                                     .child(record.group_path.clone()),
                             ),
@@ -1330,7 +1347,7 @@ impl NyaTermApp {
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .text_size(px(11.))
+                    .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                     .text_color(rgb(palette.text))
                     .child(value),
             );
@@ -1537,7 +1554,7 @@ impl NyaTermApp {
                                 .overflow_hidden()
                                 .child(
                                     div()
-                                        .text_size(px(13.))
+                                        .text_size(nyaterm_ui::typography::UI_COMPACT_REMS)
                                         .font_weight(FontWeight(600.))
                                         .whitespace_nowrap()
                                         .overflow_hidden()
@@ -1547,14 +1564,17 @@ impl NyaTermApp {
                                 .child(
                                     div()
                                         .mt_1()
-                                        .text_size(px(10.))
+                                        .whitespace_nowrap()
+                                        .overflow_hidden()
+                                        .text_ellipsis()
+                                        .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
                                         .text_color(rgb(palette.text_muted))
-                                        .child(format_asset_address(&connection, labels)),
+                                        .child(format_asset_card_address(&connection, labels)),
                                 )
                                 .child(
                                     div()
                                         .mt_1()
-                                        .text_size(px(10.))
+                                        .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
                                         .text_color(rgb(palette.text_dimmed))
                                         .child(record.group_path),
                                 ),
@@ -1569,7 +1589,7 @@ impl NyaTermApp {
                     .grid()
                     .grid_cols(2)
                     .gap_2()
-                    .text_size(px(10.))
+                    .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
                     .text_color(rgb(palette.text_muted))
                     .child(format!(
                         "{}  {}",

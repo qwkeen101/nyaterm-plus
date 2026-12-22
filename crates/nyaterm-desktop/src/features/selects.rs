@@ -7,6 +7,7 @@
 use super::NyaTermApp;
 use super::ai::AiFullAccessSetting;
 use crate::features::shell::TabMouseActionTarget;
+use crate::models::terminal::keyword_highlights::KEYWORD_REGEX_ENGINE_SELECT_ID;
 use crate::models::{ConnectionEditorSelect, HeaderStatusMode};
 use crate::send_command::{SendCommandLineEnding, SendCommandMode};
 use crate::temporary_ssh_link::TemporaryLinkProtocol;
@@ -14,14 +15,13 @@ use gpui::{
     App, AppContext, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
     SharedString, Styled as _, Subscription, Window, div, px,
 };
+use nyaterm_core::regex_engine::RegexEnginePolicy;
 use nyaterm_core::{
     AiAgentKind, AiPermissionMode, CodexThreadMode, ExistingFileBehavior, ExternalMcpSessionScope,
     McpTerminalDisplayMode, RecordingMode, RecordingRotationPolicy, RiskLevel,
 };
 use nyaterm_files::sftp_transfer_types::SftpDuplicatePolicy;
-use nyaterm_ui::{
-    NYA_FORM_CONTROL_HEIGHT_PX, NyaSelect, NyaSelectEvent, NyaSelectOption, NyaSelectState,
-};
+use nyaterm_ui::{NyaSelect, NyaSelectEvent, NyaSelectOption, NyaSelectState};
 use std::collections::HashMap;
 
 pub(in crate::features) const FOLLOW_UI_THEME_VALUE: &str = "__nya_follow_ui_theme__";
@@ -232,7 +232,7 @@ impl NyaTermApp {
         div()
             .id(id)
             .w_full()
-            .h(px(NYA_FORM_CONTROL_HEIGHT_PX))
+            .h(px(self.effective_ui_metrics().form_control_height()))
             .child(NyaSelect::new(&select))
     }
 
@@ -292,6 +292,15 @@ impl NyaTermApp {
         if id == "security-otp-algorithm" {
             self.security.set_otp_algorithm(value);
             cx.notify();
+            return;
+        }
+
+        if id == KEYWORD_REGEX_ENGINE_SELECT_ID {
+            let policy = match value {
+                "linear_only" => RegexEnginePolicy::LinearOnly,
+                _ => RegexEnginePolicy::Auto,
+            };
+            self.set_keyword_engine_policy(policy, cx);
             return;
         }
 
@@ -448,6 +457,7 @@ impl NyaTermApp {
                 nyaterm_core::models::settings::TerminalWrapMode::from_compat_value(value),
                 cx,
             ),
+            "settings.terminal.local-shell-preset" => self.select_default_local_shell(value, cx),
             "settings.terminal.x11-mode" => {
                 self.set_x11_mode(nyaterm_core::x11::X11Mode::parse(value), cx)
             }

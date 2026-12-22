@@ -349,7 +349,7 @@ fn quick_command_context_menu_copies_each_row_and_resets_to_blank_in_every_view(
         ] {
             let row = cx.debug_bounds(selector).unwrap();
             right_click(cx, row.center());
-            cx.simulate_keystrokes("down down enter");
+            cx.simulate_keystrokes("down down down enter");
             draw(cx);
             cx.update(|_, cx| {
                 assert_eq!(
@@ -380,6 +380,92 @@ fn quick_command_context_menu_copies_each_row_and_resets_to_blank_in_every_view(
             assert!(editor.command.is_empty());
         });
     }
+}
+
+#[test]
+fn quick_command_context_menu_duplicates_command_into_store_without_shortcut_conflict() {
+    use nyaterm_store::StoreDomain;
+
+    let root = TestTempDir::new("nyaterm-quick-command-duplicate");
+    let mut cx = TestAppContext::single();
+    let _test_app_cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let app = app(&mut cx, &root);
+    app.update(&mut cx, |app, cx| {
+        let mut first = command("first", "docker ps --format '{{.Names}}'");
+        first.label = "List containers".into();
+        first.shortcut = Some("ctrl+shift+9".into());
+        first.category_id = Some("docker".into());
+        first.description = Some("Running containers".into());
+        first.pinned = Some(true);
+        first.use_count = Some(7);
+        first.sort_order = Some(0);
+        let categories = vec![QuickCommandCategory {
+            id: "docker".into(),
+            name: "Docker".into(),
+            parent_id: None,
+            sort_order: 0,
+        }];
+        app.replace_quick_command_catalog(vec![first], categories, cx);
+        let config = app.commands.quick_command_config();
+        app.store_blocking_client()
+            .request_fn(StoreDomain::Commands, move |store| {
+                store.save_quick_commands(config)
+            })
+            .unwrap();
+        app.commands.set_quick_view_mode(QuickCommandViewMode::List);
+    });
+    let fixture_app = app.clone();
+    let (_, cx) = cx.add_window_view(move |window, cx| {
+        cx.observe(&fixture_app, |_, _, cx| cx.notify()).detach();
+        let fixture = cx.new(|_| QuickCommandsFixture { app: fixture_app });
+        nya_root(fixture, window, cx)
+    });
+    draw(cx);
+
+    let row = cx.debug_bounds("quick-command-row-first").unwrap();
+    right_click(cx, row.center());
+    cx.simulate_keystrokes("down down enter");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.read_with(cx, |app, _| app.commands.quick_commands().len()) < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "quick command duplicate did not complete"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        draw(cx);
+    }
+
+    app.update(cx, |app, cx| {
+        assert_eq!(app.commands.shortcut_registry.disabled_count(), 0);
+        let copy = app
+            .commands
+            .quick_commands()
+            .iter()
+            .find(|item| item.id != "first")
+            .expect("duplicated quick command in catalog")
+            .clone();
+        assert_eq!(copy.label, "List containers (copy)");
+        assert_eq!(copy.command, "docker ps --format '{{.Names}}'");
+        assert_eq!(copy.shortcut, None);
+        assert_eq!(copy.category_id.as_deref(), Some("docker"));
+        assert_eq!(copy.description.as_deref(), Some("Running containers"));
+        assert_eq!(copy.pinned, Some(true));
+        assert_eq!(copy.use_count, None);
+        assert_eq!(copy.sort_order, None);
+        assert!(copy.created_at.is_some());
+        assert!(copy.updated_at.is_some());
+
+        let stored = app
+            .store_blocking_client()
+            .request_fn(StoreDomain::Commands, |store| store.load_quick_commands())
+            .unwrap();
+        assert_eq!(stored.commands.len(), 2);
+        assert!(stored.commands.iter().any(|item| item.id == copy.id));
+
+        app.duplicate_quick_command("missing-command".into(), cx);
+        assert_eq!(app.shell.status(), "quick command is no longer available");
+    });
 }
 
 #[test]
@@ -465,6 +551,86 @@ fn category(id: &str, parent: Option<&str>, order: i32) -> QuickCommandCategory 
         parent_id: parent.map(str::to_string),
         sort_order: order,
     }
+}
+
+#[test]
+fn quick_command_clear_all_requires_confirmation_and_preserves_macros_across_filters() {
+    use nyaterm_core::terminal_macro::TerminalMacro;
+    use nyaterm_store::StoreDomain;
+
+    let root = TestTempDir::new("nyaterm-clear-quick-commands");
+    let mut cx = TestAppContext::single();
+    let _cleanup = crate::test_support::TestAppCleanup::new(&cx);
+    let app = app(&mut cx, &root);
+    let document = TerminalMacro::new("macro".into(), "Example".into());
+    let mut grouped = document.clone();
+    grouped.category_id = Some("child".into());
+    app.update(&mut cx, |app, _| {
+        let mut first = command("first", "pwd");
+        first.category_id = Some("child".into());
+        app.commands.replace_quick_command_catalog(
+            vec![first, command("second", "ls")],
+            vec![
+                category("parent", None, 0),
+                category("child", Some("parent"), 0),
+            ],
+        );
+        app.commands.select_quick_category("child".into());
+        app.commands.expand_quick_sidebar_category("parent".into());
+        app.commands.set_quick_search_draft("first".into());
+        let config = app.commands.quick_command_config();
+        app.store_blocking_client()
+            .request_fn(StoreDomain::Commands, move |store| {
+                store.save_quick_commands(config)?;
+                store.upsert_terminal_macro(grouped, None)?;
+                Ok(())
+            })
+            .unwrap();
+    });
+    let cx = host(&mut cx, &app);
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    for button in ["nya-dialog-cancel-button", "nya-dialog-action-button"] {
+        cx.update(|window, cx| {
+            app.update(cx, |app, cx| {
+                app.open_clear_quick_commands_confirm(window, cx)
+            });
+        });
+        draw(cx);
+        draw(cx);
+        let bounds = cx.debug_bounds(button).unwrap();
+        cx.simulate_click(bounds.center(), Modifiers::default());
+        draw(cx);
+        if button == "nya-dialog-cancel-button" {
+            app.read_with(cx, |app, _| {
+                assert_eq!(app.commands.quick_commands().len(), 2);
+                assert_eq!(app.commands.quick_search_draft(), "first");
+            });
+        }
+    }
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.read_with(cx, |app, _| app.commands.can_clear_quick_commands()) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "clear all did not complete"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        draw(cx);
+    }
+    app.update(cx, |app, _| {
+        assert!(app.commands.quick_commands().is_empty());
+        assert!(app.commands.quick_command_categories().is_empty());
+        assert!(app.commands.quick_sidebar_expanded_categories().is_empty());
+        assert_eq!(app.commands.quick_selected_category(), "all");
+        assert_eq!(app.commands.quick_search_draft(), "");
+        let (catalog, macros) = app
+            .store_blocking_client()
+            .request_fn(StoreDomain::Commands, |store| {
+                Ok((store.load_quick_commands()?, store.load_terminal_macros()?))
+            })
+            .unwrap();
+        assert_eq!(catalog, nyaterm_core::QuickCommandsConfig::default());
+        assert_eq!(macros.macros, vec![document]);
+    });
 }
 
 struct QuickCommandVariableFixture {

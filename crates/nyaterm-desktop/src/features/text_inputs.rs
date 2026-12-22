@@ -697,6 +697,12 @@ impl NyaTermApp {
             self.edit_theme_designer(field, text, cx);
         } else if id.as_ref() == "settings.interaction.word-separators" {
             self.apply_interaction_word_separators(text, cx);
+        } else if id.as_ref() == "settings.terminal.local-shell" {
+            self.settings.set_default_local_shell(text);
+            self.save_terminal_settings(cx);
+        } else if id.as_ref() == "settings.terminal.local-shell-args" {
+            self.settings.set_default_local_shell_args(text);
+            self.save_terminal_settings(cx);
         } else if id.as_ref() == "settings.terminal.x11-display" {
             self.apply_terminal_x11_display(text, cx);
         } else if id.as_ref() == "settings.terminal.timestamp-format" {
@@ -713,6 +719,8 @@ impl NyaTermApp {
             self.apply_transfer_default_editor(text, cx);
         } else if id.as_ref() == "settings.transfer.default-permissions" {
             self.apply_transfer_file_permissions(text, cx);
+        } else if id.as_ref() == "security.search" {
+            cx.notify();
         } else if id.starts_with("networktools.") {
             // The configuration form derives its field errors from the current
             // input values on every render, so typing must repaint the window.
@@ -724,6 +732,15 @@ impl NyaTermApp {
     }
 
     fn apply_settings_number_input(&mut self, id: &str, text: &str, cx: &mut Context<Self>) {
+        if id == "terminal-scrollback-lines" {
+            let text = text.trim();
+            if text == "∞" || text.eq_ignore_ascii_case("inf") {
+                self.set_terminal_scrollback_lines(0, cx);
+            } else if let Some(lines) = parse_u32_input(text) {
+                self.set_terminal_scrollback_lines(lines.max(100), cx);
+            }
+            return;
+        }
         let Some(value) = parse_u32_input(text) else {
             return;
         };
@@ -734,7 +751,6 @@ impl NyaTermApp {
                 self.set_duplicate_session_command_delay(value, cx)
             }
             "idle-lock-minutes" => self.set_idle_lock_minutes(value, cx),
-            "terminal-scrollback-lines" => self.set_terminal_scrollback_lines(value, cx),
             "terminal-keep-alive-interval" => self.set_terminal_keep_alive_interval(value, cx),
             "remote-stats-interval" => self.set_remote_stats_interval(value, cx),
             "gpu-monitor-interval" => self.set_gpu_monitor_interval(value, cx),

@@ -1190,7 +1190,7 @@ impl NyaTermApp {
             return Some(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                     .text_color(rgb(self.theme_palette().text_dimmed))
                     .child(count.to_string())
                     .into_any_element(),
@@ -1263,8 +1263,8 @@ impl NyaTermApp {
                     div()
                         .flex()
                         .items_center()
-                        // Four buttons share a 160px floating header with the close control.
-                        .gap_0()
+                        // Leave room for the close button in a 160px floating panel.
+                        .gap(px(5.))
                         // Header triggers are part of their open popover. Keep
                         // their mouse-down away from the root outside-click
                         // handler so a second click can toggle the menu closed.
@@ -1558,7 +1558,9 @@ impl NyaTermApp {
                                                     .flex()
                                                     .items_center()
                                                     .gap_2()
-                                                    .text_size(px(11.))
+                                                    .text_size(
+                                                        nyaterm_ui::typography::UI_CAPTION_REMS,
+                                                    )
                                                     .text_color(rgb(palette.danger))
                                                     .cursor_pointer()
                                                     .hover(|this| this.bg(rgb(palette.hover)))
@@ -1881,7 +1883,7 @@ mod tests {
                 let panel = cx.debug_bounds("ai-panel-header-fixture").unwrap();
                 let title = cx.debug_bounds("ai-conversation-title").unwrap();
                 assert!(title.left() >= panel.left());
-                let mut previous_right = title.right();
+                let mut previous_right = None;
                 for id in [
                     "ai-header-history-toggle",
                     "ai-header-skills",
@@ -1889,12 +1891,15 @@ mod tests {
                     "ai-header-new-chat",
                 ] {
                     let action = cx.debug_bounds(id).unwrap();
-                    assert!(
-                        previous_right <= action.left(),
-                        "title and actions must not overlap"
-                    );
+                    assert!(title.right() <= action.left());
+                    if let Some(right) = previous_right {
+                        assert!(
+                            action.left() - right >= px(4.),
+                            "too little space before {id}"
+                        );
+                    }
                     assert!(action.right() <= panel.right());
-                    previous_right = action.right();
+                    previous_right = Some(action.right());
                 }
 
                 let history = cx.debug_bounds("ai-header-history-toggle").unwrap();

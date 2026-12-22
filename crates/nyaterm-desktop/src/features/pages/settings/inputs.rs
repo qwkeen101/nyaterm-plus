@@ -379,6 +379,18 @@ impl NyaTermApp {
     fn ensure_terminal_inputs(&mut self, cx: &mut Context<Self>) {
         let summary = self.settings.summary().clone();
         self.ensure_text_input(
+            "settings.terminal.local-shell",
+            &summary.default_local_shell,
+            TextInputSetup::placeholder(t!("dialog.shellPathPlaceholder")),
+            cx,
+        );
+        self.ensure_text_input(
+            "settings.terminal.local-shell-args",
+            summary.default_local_shell_args.expose_secret(),
+            TextInputSetup::placeholder(t!("dialog.shellArgsPlaceholder")),
+            cx,
+        );
+        self.ensure_text_input(
             "settings.terminal.x11-display",
             &summary.x11_display,
             TextInputSetup::placeholder(t!("settings.x11DisplayPlaceholder")),
@@ -425,32 +437,32 @@ impl NyaTermApp {
                 .suffix("MiB"),
             cx,
         );
-        for (id, value, min, max, step) in [
-            (
-                "settings.number.terminal-scrollback-lines",
-                summary.terminal_scrollback_lines as f64,
-                100.0,
-                100_000.0,
-                100.0,
-            ),
-            (
-                "settings.number.terminal-keep-alive-interval",
-                summary.terminal_keep_alive_interval as f64,
-                0.0,
-                600.0,
-                5.0,
-            ),
-        ] {
-            self.ensure_number_input(
-                id,
-                &format!("{}", value as i64),
-                NyaNumberInputOptions::default()
-                    .range(min, max)
-                    .step(step)
-                    .decimal_places(0),
-                cx,
-            );
-        }
+        let scrollback = match summary.terminal_scrollback_lines {
+            0 => "∞".to_string(),
+            lines => lines.to_string(),
+        };
+        self.ensure_number_input(
+            "settings.number.terminal-scrollback-lines",
+            &scrollback,
+            NyaNumberInputOptions::default()
+                .range(
+                    100.0,
+                    f64::from(nyaterm_core::models::settings::MAX_TERMINAL_SCROLLBACK_LINES),
+                )
+                .step(100.0)
+                .decimal_places(0)
+                .allow_infinity(true),
+            cx,
+        );
+        self.ensure_number_input(
+            "settings.number.terminal-keep-alive-interval",
+            &summary.terminal_keep_alive_interval.to_string(),
+            NyaNumberInputOptions::default()
+                .range(0.0, 600.0)
+                .step(5.0)
+                .decimal_places(0),
+            cx,
+        );
     }
 
     fn ensure_remote_monitoring_inputs(&mut self, cx: &mut Context<Self>) {

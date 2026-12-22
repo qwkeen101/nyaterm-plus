@@ -64,7 +64,7 @@ pub(in crate::features::pages::tunnels) fn proxy_network_row(
                 .flex_col()
                 .child(
                     div()
-                        .text_size(px(14.))
+                        .text_size(nyaterm_ui::typography::UI_BODY_REMS)
                         .font_weight(FontWeight(600.))
                         .text_color(rgb(palette.text))
                         .truncate()
@@ -79,7 +79,7 @@ pub(in crate::features::pages::tunnels) fn proxy_network_row(
                         .gap_1()
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                                 .text_color(rgb(palette.text_muted))
                                 .child(proxy_protocol_detail_label(proxy)),
                         )
@@ -90,7 +90,7 @@ pub(in crate::features::pages::tunnels) fn proxy_network_row(
                                     .px(px(5.))
                                     .py(px(1.))
                                     .bg(rgba((palette.link << 8) | 0x22))
-                                    .text_size(px(10.))
+                                    .text_size(nyaterm_ui::typography::UI_MICRO_REMS)
                                     .text_color(rgb(palette.link))
                                     .child(truncate_preview(&sub_name, 20)),
                             )
@@ -103,7 +103,7 @@ pub(in crate::features::pages::tunnels) fn proxy_network_row(
                     div()
                         .mt(px(1.))
                         .font_family(crate::features::shell::gpui_code_font_family())
-                        .text_size(px(11.))
+                        .text_size(nyaterm_ui::typography::UI_CAPTION_REMS)
                         .text_color(rgb(palette.text_dimmed))
                         .truncate()
                         .child(truncate_preview(&address, 92)),

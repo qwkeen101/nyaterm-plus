@@ -286,7 +286,7 @@ fn settings_allowlist_excludes_unknown_security_and_device_values() {
 }
 
 #[test]
-fn font_smoothing_remains_local_when_preferences_are_synced() {
+fn font_smoothing_and_app_icon_color_remain_local_when_preferences_are_synced() {
     let scope = SyncScope {
         preferences: true,
         ..Default::default()
@@ -303,6 +303,7 @@ fn font_smoothing_remains_local_when_preferences_are_synced() {
     for enabled in [false, true] {
         let mut changed = original.clone();
         changed["font_smoothing"] = json!(enabled);
+        changed["app_icon_color"] = json!("violet");
         assert_eq!(
             before,
             project_entities(&entities(changed), &scope).unwrap()
@@ -798,4 +799,19 @@ fn terminal_spacing_sync_validates_ranges_and_recognizes_legacy_defaults() {
         assert!(!valid_preference(&id, &json!(max + 1)));
         assert!(!valid_preference(&id, &json!(1.5)));
     }
+}
+
+#[test]
+fn post_login_escape_preference_syncs_and_clears_without_losing_local_fields() {
+    let original = json!({
+        "id":"ssh", "type":"ssh", "name":"Test", "host":"example.test",
+        "post_login":{"enabled":true, "command":r"a\r\pb", "delay_ms":500, "future_local":42}
+    });
+    let legacy = project_record("connection", &original).unwrap();
+    let mut updated = legacy.clone();
+    updated["post_login"]["interpret_escapes"] = json!(true);
+    let enabled = apply_record("connection", &original, &updated).unwrap();
+    assert_eq!(project_record("connection", &enabled).unwrap(), updated);
+    let cleared = apply_record("connection", &enabled, &legacy).unwrap();
+    assert_eq!(cleared["post_login"], original["post_login"]);
 }
