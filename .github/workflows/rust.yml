@@ -66,15 +66,18 @@ jobs:
         shell: bash
         run: |
           use_self_hosted=false
-          case "$GITHUB_EVENT_NAME" in
-            push|schedule|workflow_dispatch)
-              case "$GITHUB_REF" in
-                refs/heads/main|refs/heads/migration/gpui|refs/heads/migration/standalone-gpui)
-                  use_self_hosted=true
-                  ;;
-              esac
-              ;;
-          esac
+          # Only upstream owns the self-hosted runners; forks would queue forever.
+          if [[ "$GITHUB_REPOSITORY" == "nyakang/nyaterm" ]]; then
+            case "$GITHUB_EVENT_NAME" in
+              push|schedule|workflow_dispatch)
+                case "$GITHUB_REF" in
+                  refs/heads/main|refs/heads/migration/gpui|refs/heads/migration/standalone-gpui)
+                    use_self_hosted=true
+                    ;;
+                esac
+                ;;
+            esac
+          fi
           echo "use_self_hosted_linux=$use_self_hosted" >> "$GITHUB_OUTPUT"
           echo "Trusted Linux self-hosted runners: $use_self_hosted" >> "$GITHUB_STEP_SUMMARY"
 

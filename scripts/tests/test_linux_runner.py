@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 from pathlib import Path
@@ -33,16 +34,25 @@ class LinuxRunnerPolicyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / "output"
             summary = Path(temporary) / "summary"
-            for event in ("push", "schedule", "workflow_dispatch", "pull_request", "merge_group", "pull_request_target"):
+            cases = itertools.product(
+                ("nyakang/nyaterm", "someone/fork"),
+                ("push", "schedule", "workflow_dispatch", "pull_request", "merge_group", "pull_request_target"),
+            )
+            for repository, event in cases:
                 for ref in (*trusted_refs, "refs/heads/feature", "refs/pull/1/merge", "refs/tags/v1.0"):
-                    with self.subTest(event=event, ref=ref):
+                    with self.subTest(repository=repository, event=event, ref=ref):
                         output.write_text("")
                         result = subprocess.run([BASH, "-eu", "-c", script], env={
-                            **os.environ, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
+                            **os.environ, "GITHUB_REPOSITORY": repository,
+                            "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
                             "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": str(summary),
                         }, capture_output=True, text=True)
                         self.assertEqual(result.returncode, 0, result.stderr)
-                        expected = event in {"push", "schedule", "workflow_dispatch"} and ref in trusted_refs
+                        expected = (
+                            repository == "nyakang/nyaterm"
+                            and event in {"push", "schedule", "workflow_dispatch"}
+                            and ref in trusted_refs
+                        )
                         self.assertEqual(output.read_text().strip(), f"use_self_hosted_linux={str(expected).lower()}")
 
     def test_actual_matrix_expression_preserves_non_linux_and_hosted_fallbacks(self):
