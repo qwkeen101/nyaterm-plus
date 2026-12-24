@@ -23,7 +23,7 @@ async fn plain_http_request_and_body_reach_upstream_and_browser_receives_respons
         });
         let relay = BrowserRelay::start(BrowserRelayConfig {
             proxy: Some(SshProxyConfig { protocol: "http".into(), host: "127.0.0.1".into(), port,
-                command: None, username: None, password: None }), jump: None,
+                command: None, username: None, password: None, node_options: None }), jump: None,
         }).unwrap();
         let mut browser = TcpStream::connect(relay.address()).await.unwrap();
         browser.write_all(b"POST http://device.internal/index HTTP/1.1\r\nHost: device.internal\r\nContent-Length: 4\r\n\r\nDATA").await.unwrap();
