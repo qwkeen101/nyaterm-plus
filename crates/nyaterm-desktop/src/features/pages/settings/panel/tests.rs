@@ -951,6 +951,7 @@ fn icon_color_cards_update_the_appearance_draft() {
     draw(&app, vcx);
     for (name, color) in [
         ("app-icon-blue", AppIconColor::Blue),
+        ("app-icon-black_gold", AppIconColor::BlackGold),
         ("app-icon-theme", AppIconColor::Theme),
     ] {
         let bounds = vcx.debug_bounds(name).expect("visible icon card");
@@ -2088,7 +2089,7 @@ fn settings_action_menus_support_keyboard_selection_and_cancel_restores_the_draf
     for _ in 0..4 {
         draw(&app, vcx);
     }
-    let menu = vcx.debug_bounds("connection-type-actions-mosh").unwrap();
+    let menu = vcx.debug_bounds("connection-type-actions-sftp").unwrap();
     vcx.simulate_click(menu.center(), Modifiers::default());
     draw(&app, vcx);
     vcx.simulate_keystrokes("down enter");
@@ -2102,7 +2103,7 @@ fn settings_action_menus_support_keyboard_selection_and_cancel_restores_the_draf
                 .summary()
                 .connection_type_layout
                 .ordered(&catalog)[0],
-            "mosh"
+            "sftp"
         );
     });
     app.update(vcx, |app, cx| {

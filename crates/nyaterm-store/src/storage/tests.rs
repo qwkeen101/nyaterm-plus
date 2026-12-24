@@ -2526,6 +2526,72 @@ fn load_tunnels_reads_legacy_tunnel_table() {
 }
 
 #[test]
+fn rename_connection_keeps_legacy_and_unknown_fields() {
+    let root = TestTempDir::new("nyaterm-rename-legacy");
+    let store = ConnectionStore::open(root.path()).unwrap();
+    let key = entity_key("connections/", "legacy");
+    let mut legacy = serde_json::json!({
+        "id":"legacy", "type":"ssh", "name":"Old", "host":"localhost",
+        "agent_forwarding":true, "future":{"keep":true}
+    });
+    let txn = store.db.begin_write().unwrap();
+    write_json_in_txn(&txn, CONNECTIONS_TABLE, &key, &legacy).unwrap();
+    txn.commit().unwrap();
+    store.rename_connection("legacy", "Old", "New").unwrap();
+    let txn = store.db.begin_read().unwrap();
+    let table = txn.open_table(CONNECTIONS_TABLE).unwrap();
+    let raw = table.get(key.as_str()).unwrap().unwrap();
+    let mut value: serde_json::Value = deserialize_json(raw.value()).unwrap();
+    assert!(
+        value
+            .as_object_mut()
+            .unwrap()
+            .remove("updated_at_ms")
+            .unwrap()
+            .is_u64()
+    );
+    legacy["name"] = "New".into();
+    assert_eq!(value, legacy);
+}
+
+#[test]
+fn rename_connection_preserves_current_config_and_encrypted_password() {
+    let root = TestTempDir::new("nyaterm-rename-connection");
+    let store = ConnectionStore::open(root.path()).unwrap();
+    let mut connection = ssh_connection_for_asset("rename");
+    connection.auth = Some(ConnectionAuth {
+        mode: "password".into(),
+        password: Some("fixture".to_string().into()),
+        ..Default::default()
+    });
+    store.save_connection(&connection).unwrap();
+    let original = connection.name.clone();
+    connection.description = Some("changed while editing".into());
+    store.save_connection(&connection).unwrap();
+    let before = connection_password_record(&store, "rename");
+    assert!(store.rename_connection("rename", &original, "  ").is_err());
+    store
+        .rename_connection("rename", &original, "  新名称  ")
+        .unwrap();
+    assert!(
+        store
+            .rename_connection("rename", &original, "stale")
+            .is_err()
+    );
+    let after = connection_password_record(&store, "rename");
+    assert!(before.password.expose_secret() == after.password.expose_secret());
+    drop(store);
+    let store = ConnectionStore::open(root.path()).unwrap();
+    let saved = store.get_connection("rename").unwrap().unwrap();
+    assert_eq!(saved.name, "新名称");
+    assert_eq!(saved.description, connection.description);
+    assert!(saved.auth.unwrap().password.as_deref() == Some("fixture"));
+    store.delete_connection("rename").unwrap();
+    assert!(store.rename_connection("rename", "新名称", "gone").is_err());
+    assert!(store.get_connection("rename").unwrap().is_none());
+}
+
+#[test]
 fn save_and_delete_connection_updates_store() {
     let dir = unique_temp_dir("delete");
     let store = ConnectionStore::open(&dir).expect("store");
@@ -4315,7 +4381,7 @@ fn header_status_settings_roundtrip_and_preserve_unknown_ui_fields() {
 }
 
 #[test]
-fn free_type_legacy_default_and_round_trip_preserve_unknown_settings() {
+fn free_type_and_osc52_write_default_on_and_preserve_unknown_settings() {
     let dir = unique_temp_dir("free-type-settings");
     let store = ConnectionStore::open(&dir).unwrap();
     store
@@ -4326,19 +4392,19 @@ fn free_type_legacy_default_and_round_trip_preserve_unknown_settings() {
         .unwrap();
     let mut settings = store.load_app_settings_summary().unwrap();
     assert!(settings.interaction_free_type_enabled);
-    for enabled in [false, true] {
-        settings.interaction_free_type_enabled = enabled;
+    assert!(settings.interaction_allow_osc52_clipboard_write);
+    for (free_type, osc52) in [(true, false), (false, true)] {
+        settings.interaction_free_type_enabled = free_type;
+        settings.interaction_allow_osc52_clipboard_write = osc52;
         let saved = store.save_interaction_settings(&settings).unwrap();
-        assert_eq!(saved.interaction_free_type_enabled, enabled);
-        assert_eq!(
-            store
-                .load_app_settings_summary()
-                .unwrap()
-                .interaction_free_type_enabled,
-            enabled
-        );
+        let loaded = store.load_app_settings_summary().unwrap();
+        for summary in [saved, loaded] {
+            assert_eq!(summary.interaction_free_type_enabled, free_type);
+            assert_eq!(summary.interaction_allow_osc52_clipboard_write, osc52);
+        }
         let raw = store.load_settings_value().unwrap();
-        assert_eq!(raw["interaction"]["free_type_enabled"], enabled);
+        assert_eq!(raw["interaction"]["free_type_enabled"], free_type);
+        assert_eq!(raw["interaction"]["allow_osc52_clipboard_write"], osc52);
         assert_eq!(raw["interaction"]["future_option"]["enabled"], true);
         assert_eq!(raw["future_section"]["value"], 42);
     }
@@ -10101,6 +10167,71 @@ fn default_session_settings_round_trip_per_kind_and_reject_non_objects() {
 
     drop(store);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn default_session_settings_accept_every_catalog_kind_and_keep_local_distinct() {
+    let root = TestTempDir::new("nyaterm-default-session-every-kind");
+    let store = ConnectionStore::open(root.path()).unwrap();
+    // The catalog key is the connection-kind id, which for a local terminal is
+    // `local` while its serde discriminator is `local_terminal`.
+    let payloads = [
+        ("et", r#"{"name":"","type":"et","host":"localhost"}"#),
+        ("mosh", r#"{"name":"","type":"mosh","host":"localhost"}"#),
+        ("ssh", r#"{"name":"","type":"ssh","host":"localhost"}"#),
+        (
+            "local",
+            r#"{"name":"","type":"local_terminal","shell_path":"default","encoding":"UTF-8"}"#,
+        ),
+        (
+            "telnet",
+            r#"{"name":"","type":"telnet","host":"localhost"}"#,
+        ),
+        (
+            "serial",
+            r#"{"name":"","type":"serial","port_name":"COM1"}"#,
+        ),
+        ("rdp", r#"{"name":"","type":"rdp","host":"localhost"}"#),
+        ("vnc", r#"{"name":"","type":"vnc","host":"localhost"}"#),
+        (
+            "spice",
+            r#"{"name":"","type":"spice","endpoint":{"host":"localhost","port":5900,"tls_port":null}}"#,
+        ),
+        (
+            "adb",
+            r#"{"name":"","type":"adb","device":{"kind":"usb","serial":"dev"}}"#,
+        ),
+        ("ftp", r#"{"name":"","type":"ftp","host":"localhost"}"#),
+        ("sftp", r#"{"name":"","type":"sftp","host":"localhost"}"#),
+        (
+            "browser",
+            r#"{"name":"","type":"browser","url":"https://example.test/"}"#,
+        ),
+    ];
+    for (kind, raw) in payloads {
+        let settings: serde_json::Value = serde_json::from_str(raw).unwrap();
+        store
+            .save_default_session_settings(kind, &settings)
+            .unwrap_or_else(|error| panic!("{kind} defaults should save: {error}"));
+    }
+    let stored = store.load_default_session_settings().unwrap().unwrap();
+    assert_eq!(stored["local"]["type"], "local_terminal");
+    assert_eq!(stored["local"]["encoding"], "UTF-8");
+    for (kind, _) in payloads {
+        assert!(stored.get(kind).is_some(), "{kind} defaults missing");
+    }
+
+    // A payload for a different protocol can never claim this key.
+    let before = store.load_default_session_settings().unwrap();
+    assert!(
+        store
+            .save_default_session_settings(
+                "local",
+                &serde_json::json!({"name":"","type":"ssh","host":"localhost"}),
+            )
+            .is_err()
+    );
+    assert_eq!(store.load_default_session_settings().unwrap(), before);
 }
 
 #[test]

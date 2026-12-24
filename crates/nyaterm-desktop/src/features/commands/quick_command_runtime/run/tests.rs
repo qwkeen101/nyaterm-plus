@@ -869,6 +869,10 @@ fn excluding_a_staged_receiver_cancels_future_chunks_even_after_rechecking() {
         app.sync_input.toggle_broadcast_to_all();
     });
     fixture.send(r"first\psecond");
+    // The staged sender may yield between broadcast targets when the test
+    // runner is busy. Ensure both receivers have the first chunk before
+    // changing their eligibility; only the paused future chunk should cancel.
+    fixture.wait_for_staged_progress(Some(2));
     fixture.cx.update_entity(&fixture.app, |app, cx| {
         app.set_sessions_receive_sync_input(&fixture.ids, false, cx);
         app.set_sessions_receive_sync_input(&fixture.ids, true, cx);
@@ -1883,4 +1887,55 @@ fn command_send_script_waits_each_round_and_stops_all_targets_during_pause() {
     fixture.advance();
     fixture.assert_wire(0, b"");
     fixture.assert_wire(1, b"");
+}
+
+#[test]
+fn local_post_login_waits_for_each_delay_and_yields_to_manual_or_explicit_input() {
+    for mode in ["normal", "manual", "explicit", "disconnected", "disabled"] {
+        let mut fixture = WireFixture::new(2);
+        let id = fixture.ids[0].clone();
+        fixture.cx.update_entity(&fixture.app, |app, cx| {
+            app.session.metadata_mut(&id).unwrap().launch_config =
+                SessionLaunchConfig::Local(nyaterm_transport::LocalSessionConfig {
+                    post_login: Some(nyaterm_core::ConnectionPostLogin {
+                        enabled: mode != "disabled",
+                        command: r"first\r\psecond".into(),
+                        interpret_escapes: true,
+                        delay_ms: 1000,
+                    }),
+                    ..Default::default()
+                });
+            let startup = (mode == "explicit")
+                .then(|| crate::models::StartupCommandRequest::explicit("override".into(), 1000));
+            app.schedule_session_start_input(id.clone(), startup, cx);
+            app.session.select_active_session(&fixture.ids[1]);
+        });
+        fixture.cx.run_until_parked();
+        fixture.assert_wire(0, b"");
+        fixture.cx.update_entity(&fixture.app, |app, _| {
+            if mode == "manual" {
+                app.write_session_raw_input_recorded(&id, b"typed").unwrap();
+            } else if mode == "disconnected" {
+                app.session.metadata_mut(&id).unwrap().disconnected = true;
+            }
+        });
+        fixture.advance();
+        if mode == "disconnected" {
+            fixture.cx.update_entity(&fixture.app, |app, _| {
+                app.session.metadata_mut(&id).unwrap().disconnected = false;
+            });
+        }
+        fixture.assert_wire(
+            0,
+            match mode {
+                "normal" => b"first\r",
+                "manual" => b"typed",
+                "explicit" => b"override\r",
+                _ => b"",
+            },
+        );
+        fixture.advance();
+        fixture.assert_wire(0, if mode == "normal" { b"second\r" } else { b"" });
+        fixture.assert_wire(1, b"");
+    }
 }

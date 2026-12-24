@@ -636,6 +636,7 @@ impl NyaTermApp {
                     name: connection.name.clone(),
                     shell_path: non_empty_string(shell_path),
                     shell_args,
+                    post_login: connection.post_login,
                     working_dir: working_dir
                         .filter(|value| !value.trim().is_empty())
                         .map(Into::into),
@@ -721,6 +722,25 @@ impl NyaTermApp {
                     connection,
                     ai_execution_profile,
                     options,
+                    cx,
+                );
+            }
+            ConnectionType::Sftp {
+                initial_directory,
+                local_initial_directory,
+                ..
+            } => {
+                // The type is authoritative: force file-only, and drop any
+                // inherited start command because there is no shell to type it
+                // into.
+                let mut options = options;
+                options.ssh_runtime_mode =
+                    Some(nyaterm_core::models::ssh_runtime::SshRuntimeMode::Sftp);
+                options.startup_command = None;
+                self.begin_background_saved_sftp_start(
+                    connection,
+                    options,
+                    (initial_directory, local_initial_directory),
                     cx,
                 );
             }
@@ -952,6 +972,9 @@ pub(in crate::features::session::session_runtime::start) fn session_start_focus_
         | ConnectionType::Mosh { .. }
         | ConnectionType::Browser { .. }
         | ConnectionType::Ssh { .. }
+        // An SFTP session opens straight into its file browser, so focus lands
+        // on the terminal surface that hosts the dual-pane view.
+        | ConnectionType::Sftp { .. }
         | ConnectionType::LocalTerminal { .. }
         | ConnectionType::Telnet { .. }
         | ConnectionType::Serial { .. }

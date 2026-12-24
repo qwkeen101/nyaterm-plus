@@ -329,7 +329,10 @@ fn protocol_selectors(kind: ConnectionKindTab) -> (&'static str, &'static str) {
             "connection-editor-adb-section",
             "connection-editor-adb-advanced",
         ),
-        ConnectionKindTab::Et | ConnectionKindTab::Mosh | ConnectionKindTab::Ssh => (
+        ConnectionKindTab::Et
+        | ConnectionKindTab::Mosh
+        | ConnectionKindTab::Sftp
+        | ConnectionKindTab::Ssh => (
             "connection-editor-ssh-section",
             "connection-editor-ssh-advanced",
         ),
@@ -419,6 +422,8 @@ fn editor(group_id: Option<&str>, pending_group_name: Option<&str>) -> Connectio
         ftp_security_mode: "none".to_string(),
         ftp_tls_version: "auto".to_string(),
         ftp_connect_timeout_ms: "15000".to_string(),
+        sftp_initial_directory: String::new(),
+        sftp_local_initial_directory: String::new(),
         rdp_backend: "builtin".to_string(),
         rdp_security: Default::default(),
         rdp_display: Default::default(),
@@ -3300,4 +3305,26 @@ fn browser_editor_native_probe() {
         })
         .detach();
     });
+}
+
+#[gpui::test]
+fn local_post_login_editor_shows_the_shared_command_field(cx: &mut TestAppContext) {
+    use crate::models::ConnectionEditorSection;
+    let dir = TestConfigDir::new("nyaterm-local-post-login-editor");
+    let (app, vcx) = hosted_editor(cx, dir.path(), 640., 720., 12.);
+    vcx.update(|_, cx| {
+        app.update(cx, |app, cx| {
+            let mut draft = editor(None, None);
+            draft.kind = ConnectionKindTab::Local;
+            draft.post_login_enabled = true;
+            app.connection_state.begin_editor(draft);
+            app.connection_state.build_editor_fields(cx);
+            app.set_connection_editor_section(ConnectionEditorSection::PostLogin, cx);
+        });
+    });
+    draw_editor(&app, vcx);
+    assert!(
+        vcx.debug_bounds("connection-editor-post-login-command")
+            .is_some()
+    );
 }

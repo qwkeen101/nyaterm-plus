@@ -974,6 +974,11 @@ fn saving_default_sessions_persists_all_modified_protocols_before_closing() {
         app.set_connection_editor_kind(ConnectionKindTab::Telnet, cx);
         app.connection_state
             .set_editor_select_value(ConnectionEditorSelect::Encoding, Some("GBK".into()));
+        // Local terminals persist their payload as `local_terminal` while the
+        // catalog key stays `local`; saving them must not be rejected.
+        app.set_connection_editor_kind(ConnectionKindTab::Local, cx);
+        app.connection_state
+            .set_editor_select_value(ConnectionEditorSelect::Encoding, Some("ISO-8859-1".into()));
         app.store_blocking_client()
     });
     let host = gpui::AppContext::new(&mut cx, |_| gpui::EmptyView);
@@ -988,6 +993,8 @@ fn saving_default_sessions_persists_all_modified_protocols_before_closing() {
         .unwrap();
     assert_eq!(saved["ssh"]["encoding"], "UTF-8");
     assert_eq!(saved["telnet"]["encoding"], "GBK");
+    assert_eq!(saved["local"]["type"], "local_terminal");
+    assert_eq!(saved["local"]["encoding"], "ISO-8859-1");
     cx.run_until_parked();
     assert!(app.read_with(cx, |app, _| {
         app.connection_state.active_editor_draft().is_none()
@@ -1284,5 +1291,43 @@ fn browser_connection_rejects_an_address_it_could_not_open() {
             }
             other => panic!("{candidate:?} was accepted: {other:?}"),
         }
+    }
+}
+
+#[test]
+fn local_post_login_validates_and_round_trips_legacy_and_disabled_connections() {
+    let root = TestTempDir::new("nyaterm-local-post-login");
+    let store = ConnectionStore::open(&root).unwrap();
+    let legacy: SavedConnection = serde_json::from_value(json!({
+        "id":"local", "name":"Local", "type":"local_terminal","shell_path":"/bin/sh"
+    }))
+    .unwrap();
+    let mut draft = connection_editor_from_saved(legacy, false);
+    assert!(
+        build_saved_connection_from_editor(&draft)
+            .unwrap()
+            .post_login
+            .is_none()
+    );
+    draft.post_login_enabled = true;
+    draft.post_login_command = "  ".into();
+    assert!(build_saved_connection_from_editor(&draft).is_err());
+    draft.post_login_command = r"echo first\r\pecho second".into();
+    draft.post_login_interpret_escapes = true;
+    for invalid in ["60001", "-1", "invalid"] {
+        draft.post_login_delay_ms = invalid.into();
+        assert!(build_saved_connection_from_editor(&draft).is_err());
+    }
+    for (enabled, delay) in [(true, "0"), (true, "60000"), (false, "750")] {
+        draft.post_login_enabled = enabled;
+        draft.post_login_delay_ms = delay.into();
+        let saved = build_saved_connection_from_editor(&draft).unwrap();
+        store.save_connection(&saved).unwrap();
+        draft =
+            connection_editor_from_saved(store.get_connection("local").unwrap().unwrap(), false);
+        assert_eq!(draft.post_login_enabled, enabled);
+        assert_eq!(draft.post_login_delay_ms, delay);
+        assert!(draft.post_login_interpret_escapes);
+        assert_eq!(draft.post_login_command, r"echo first\r\pecho second");
     }
 }

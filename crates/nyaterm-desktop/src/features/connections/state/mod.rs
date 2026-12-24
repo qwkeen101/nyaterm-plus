@@ -48,6 +48,7 @@ mod list_logic;
 pub(in crate::features) mod list_model;
 mod network_logic;
 mod password;
+mod rename;
 
 use self::password::EditorPasswordState;
 
@@ -95,6 +96,7 @@ pub(in crate::features) struct ConnectionFeatureState {
     list_model: ConnectionListModelCache,
     import: ConnectionImportState,
     editor: ConnectionEditorFeatureState,
+    rename: Option<rename::ConnectionRename>,
     group_editor: ConnectionGroupEditorFeatureState,
     network: NetworkFeatureState,
 }
@@ -326,6 +328,7 @@ impl ConnectionFeatureState {
                 test_in_flight: None,
                 test_attempt: None,
             },
+            rename: None,
             group_editor: ConnectionGroupEditorFeatureState {
                 draft: None,
                 field: None,
@@ -427,6 +430,13 @@ impl ConnectionFeatureState {
 
     pub fn replace_loaded(&mut self, connections: Vec<SavedConnection>, groups: Vec<Group>) {
         self.catalog.replace_loaded(connections, groups);
+        if self
+            .rename
+            .as_ref()
+            .is_some_and(|edit| self.connection_by_id(&edit.view.id).is_none())
+        {
+            self.rename = None;
+        }
         self.retain_list_references_for_catalog();
     }
 
@@ -1401,13 +1411,7 @@ impl ConnectionFeatureState {
             let Some(editor) = self.editor.draft.as_mut() else {
                 return;
             };
-            if !matches!(
-                editor.kind,
-                ConnectionKindTab::Et
-                    | ConnectionKindTab::Mosh
-                    | ConnectionKindTab::Ssh
-                    | ConnectionKindTab::Telnet
-            ) {
+            if !editor.kind.uses_account_identity() {
                 return;
             }
             let cleared = editor.account_id.is_none();
