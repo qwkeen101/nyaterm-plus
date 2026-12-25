@@ -546,6 +546,73 @@ fn proxy_ciphertext_round_trips_and_keeps_released_backup_password_contract() {
 }
 
 #[test]
+fn backup_restores_subscriptions_under_the_installed_vault_key() {
+    let subscription = |id: &str| nyaterm_core::ProxySubscription {
+        id: id.to_string(),
+        name: id.to_string(),
+        url: format!("https://{id}.example/secret").into(),
+        auto_update_hours: Some(12),
+        ..nyaterm_core::ProxySubscription::default()
+    };
+    let source_dir = TestTempDir::new("nyaterm-subscription-backup-source");
+    let source = ConnectionStore::open(source_dir.path()).unwrap();
+    source
+        .replace_proxy_subscriptions(&[subscription("source")])
+        .unwrap();
+    let mut snapshot = source
+        .build_raw_portable_snapshot(PortableSnapshotKind::Backup, "source", "2.1.9")
+        .unwrap();
+    source
+        .wrap_vault_key_for_backup(&mut snapshot, "file-password")
+        .unwrap();
+    for older_backup in [false, true] {
+        if older_backup {
+            snapshot.entities.remove("proxy_subscriptions");
+        }
+        snapshot.recalculate_hash().unwrap();
+        // The device already has a subscription under another vault key.
+        let target_dir = TestTempDir::new("nyaterm-subscription-backup-target");
+        let target = ConnectionStore::open(target_dir.path()).unwrap();
+        target
+            .replace_proxy_subscriptions(&[subscription("target")])
+            .unwrap();
+        let path = target_dir.path().join("backup.nya");
+        let bytes =
+            crate::encode_encrypted_raw_portable_snapshot(&snapshot, "file-password").unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        target
+            .import_encrypted_portable_snapshot_into_open_store(&path, "file-password")
+            .unwrap();
+        let expected = if older_backup { "target" } else { "source" };
+        assert_eq!(
+            target.list_proxy_subscriptions().unwrap(),
+            vec![subscription(expected)]
+        );
+        let stored = target.stored_proxy_subscriptions().unwrap();
+        assert!(!serde_json::to_string(&stored).unwrap().contains("https://"));
+    }
+}
+
+#[test]
+fn cloud_pull_safety_backup_is_encrypted_and_restorable() {
+    let dir = TestTempDir::new("nyaterm-encrypted-safety-backup");
+    let store = ConnectionStore::open(dir.path()).unwrap();
+    store.save_master_password(Some("sync-password")).unwrap();
+    let mut snapshot = store
+        .build_raw_portable_snapshot(PortableSnapshotKind::Sync, "source", "2.1.9")
+        .unwrap();
+    snapshot.recalculate_hash().unwrap();
+    let path = store
+        .apply_cloud_sync_snapshot(dir.path(), &snapshot, "sync-password")
+        .unwrap()
+        .unwrap();
+    assert!(crate::decode_raw_portable_snapshot(&std::fs::read(&path).unwrap()).is_err());
+    store
+        .import_encrypted_portable_snapshot_into_open_store(&path, "sync-password")
+        .unwrap();
+}
+
+#[test]
 fn hysteria2_obfs_password_and_proxy_subscription_urls_are_encrypted_at_rest() {
     let dir = TestTempDir::new("nyaterm-proxy-sub-encryption");
     let store = ConnectionStore::open(dir.path()).unwrap();

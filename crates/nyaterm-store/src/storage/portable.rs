@@ -22,13 +22,14 @@ use super::{
     LEGACY_TEXT_MASTER_KEY, META_MASTER_KEY, META_PORTABLE_SOURCE_PAYLOAD_HASH,
     META_PORTABLE_SOURCE_SCHEMA_VERSION, META_TABLE, OTP_ACCOUNTS_TABLE, OTP_PREFIX,
     PASSWORD_PREFIX, PORTABLE_OPAQUE_ENTITIES_TABLE, PROXIES_TABLE, PROXY_PREFIX,
-    SETTINGS_CLOUD_SYNC, SETTINGS_DEFAULT, SETTINGS_PROXY_GROUPS, SETTINGS_QUICK_COMMANDS,
-    SETTINGS_TABLE, SETTINGS_TUNNEL_GROUPS, SSH_KEY_PREFIX, StorageError, TEXT_DOCS_TABLE,
-    TUNNEL_PREFIX, TUNNELS_TABLE, VNC_KNOWN_HOSTS_TABLE, clear_prefix_in_txn,
+    SETTINGS_CLOUD_SYNC, SETTINGS_DEFAULT, SETTINGS_PROXY_GROUPS, SETTINGS_PROXY_SUBSCRIPTIONS,
+    SETTINGS_QUICK_COMMANDS, SETTINGS_TABLE, SETTINGS_TUNNEL_GROUPS, SSH_KEY_PREFIX, StorageError,
+    TEXT_DOCS_TABLE, TUNNEL_PREFIX, TUNNELS_TABLE, VNC_KNOWN_HOSTS_TABLE, clear_prefix_in_txn,
     connection_inline_password_requires_encryption, copy_config_database, current_time_ms,
     encrypt_ai_settings_secrets, encrypt_string_secret, ensure_not_same_existing_file,
-    ensure_parent_dir, entity_key, merge_unknown_json, prepare_connections_for_storage,
-    replace_command_history_in_txn, replace_known_hosts_text_in_txn, replace_sessions_in_txn,
+    ensure_parent_dir, entity_key, merge_unknown_json, open_proxy_secret,
+    prepare_connections_for_storage, replace_command_history_in_txn,
+    replace_known_hosts_text_in_txn, replace_sessions_in_txn, seal_proxy_secret,
     set_nested_json_value, validate_config_backup_file, validate_config_backup_source,
     write_json_in_txn, write_portable_snapshot_file,
 };
@@ -39,12 +40,13 @@ use crate::{
 use nyaterm_core::portable_snapshot::{
     preserve_device_local_sync_settings, project_sync_settings, validate_raw_snapshot,
 };
+use nyaterm_core::sync_schema::proxy_node::SUBSCRIPTIONS_ENTITY;
 use nyaterm_core::{
     AiSettings, CloudSyncSettings, CommandHistoryEntry, ConnectionType, CredentialCrypto,
-    NotesSnapshot, PortableSnapshotKind, RawPortableSnapshot, SessionsConfig, SshAgentEndpoint,
-    TranslationSettings, TunnelGroup, ai_settings_has_secret, migrate_legacy_ssh_agent_settings,
-    ssh_agent_endpoint_supported_on_current_platform, validate_ssh_agent_endpoint,
-    validate_ssh_agent_forwarding_config,
+    NotesSnapshot, PortableSnapshotKind, ProxySubscription, RawPortableSnapshot, SessionsConfig,
+    SshAgentEndpoint, TranslationSettings, TunnelGroup, ai_settings_has_secret,
+    migrate_legacy_ssh_agent_settings, ssh_agent_endpoint_supported_on_current_platform,
+    validate_ssh_agent_endpoint, validate_ssh_agent_forwarding_config,
 };
 use semver::Version;
 
@@ -121,8 +123,11 @@ impl ConnectionStore {
             "cloud-sync-safety-backup",
             env!("CARGO_PKG_VERSION"),
         )?;
+        // It holds proxy and node credentials, so it is sealed like every
+        // backup the user makes and opens with the sync master password.
+        self.wrap_vault_key_for_backup(&mut current, snapshot_password)?;
         current.recalculate_hash()?;
-        let bytes = encode_raw_portable_snapshot(&current)?;
+        let bytes = encode_encrypted_raw_portable_snapshot(&current, snapshot_password)?;
         let safety_backup_path = config_dir.join(format!(
             "nyaterm.cloud-sync-backup-{}.nya",
             current_time_ms()
@@ -298,7 +303,7 @@ impl ConnectionStore {
     /// inside must be wrapped by that password. Left as stored it is wrapped by the
     /// master password or the device key, and the import can only unwrap it when the
     /// file password happens to equal the master password.
-    fn wrap_vault_key_for_backup(
+    pub(super) fn wrap_vault_key_for_backup(
         &self,
         snapshot: &mut RawPortableSnapshot,
         password: &str,
@@ -563,6 +568,10 @@ impl ConnectionStore {
             )?,
         );
         snapshot.entities.insert(
+            SUBSCRIPTIONS_ENTITY.to_string(),
+            serde_json::to_string(&self.portable_proxy_subscriptions()?)?,
+        );
+        snapshot.entities.insert(
             "tunnels".to_string(),
             serde_json::to_string(
                 &self.list_raw_json_values_by_prefix(TUNNELS_TABLE, TUNNEL_PREFIX)?,
@@ -650,6 +659,48 @@ impl ConnectionStore {
         // Released .nya readers expect this field in plaintext inside the
         // independently encrypted backup envelope. Retain that contract and
         // every unknown proxy property, regardless of the local storage codec.
+        Ok(records)
+    }
+
+    /// Same contract as the proxies: plaintext inside the encrypted envelope.
+    fn portable_proxy_subscriptions(&self) -> Result<Vec<serde_json::Value>, StorageError> {
+        let mut records = self.stored_proxy_subscriptions()?;
+        let crypto = self.credential_crypto()?;
+        let token = self.load_master_key_token()?;
+        for record in &mut records {
+            let Some(serde_json::Value::String(url)) = record.get_mut("url") else {
+                continue;
+            };
+            if let Some(plaintext) = open_proxy_secret(&crypto, token.as_deref(), url)? {
+                *url = plaintext;
+            }
+        }
+        Ok(records)
+    }
+
+    /// What a restore installs. A backup from before subscriptions were
+    /// included says nothing about them, so this device keeps its own; those
+    /// must be decrypted now, before the backup's vault key replaces ours.
+    fn restored_proxy_subscriptions(
+        &self,
+        snapshot: &RawPortableSnapshot,
+    ) -> Result<Vec<serde_json::Value>, StorageError> {
+        let Some(raw) = snapshot.entities.get(SUBSCRIPTIONS_ENTITY) else {
+            return self.portable_proxy_subscriptions();
+        };
+        let invalid = |message: String| StorageError::PortableSnapshotEntity {
+            entity: SUBSCRIPTIONS_ENTITY.to_string(),
+            message,
+        };
+        let records: Vec<serde_json::Value> =
+            serde_json::from_str(raw).map_err(|_| invalid("expected an array".to_string()))?;
+        for (index, record) in records.iter().enumerate() {
+            let subscription: ProxySubscription = serde_json::from_value(record.clone())
+                .map_err(|_| invalid(format!("entry {index} is invalid")))?;
+            if record.get("id").is_none() || subscription.id.is_empty() {
+                return Err(invalid(format!("entry {index} is missing string id")));
+            }
+        }
         Ok(records)
     }
 
@@ -771,11 +822,19 @@ impl ConnectionStore {
         {
             master_key_token = current_master_key_token.clone();
         }
+        let mut proxy_subscriptions = self.restored_proxy_subscriptions(snapshot)?;
+        let has_subscription_url = proxy_subscriptions.iter().any(|record| {
+            record
+                .get("url")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|url| !url.is_empty())
+        });
         if master_key_token.is_none()
-            && sessions
-                .connections
-                .iter()
-                .any(connection_inline_password_requires_encryption)
+            && (has_subscription_url
+                || sessions
+                    .connections
+                    .iter()
+                    .any(connection_inline_password_requires_encryption))
         {
             master_key_token = Some(crypto.generate_master_key_token()?);
         }
@@ -784,6 +843,21 @@ impl ConnectionStore {
             &crypto,
             master_key_token.as_deref(),
         )?;
+
+        for record in &mut proxy_subscriptions {
+            if let Some(serde_json::Value::String(url)) = record.get_mut("url")
+                && !url.is_empty()
+            {
+                *url = seal_proxy_secret(&crypto, master_key_token.as_deref(), None, url)?;
+            }
+        }
+        let mut subscription_document =
+            self.load_settings_doc_value(SETTINGS_PROXY_SUBSCRIPTIONS, serde_json::json!({}))?;
+        set_nested_json_value(
+            &mut subscription_document,
+            &["subscriptions"],
+            serde_json::Value::Array(proxy_subscriptions),
+        );
 
         // Read and decrypt retained provider secrets before installing the source
         // vault key. Both their new ciphertext and the key are committed together.
@@ -958,6 +1032,12 @@ impl ConnectionStore {
             "proxy_groups",
             |value| serde_json::json!({ "groups": value }),
         )?;
+        write_json_in_txn(
+            &txn,
+            SETTINGS_TABLE,
+            SETTINGS_PROXY_SUBSCRIPTIONS,
+            &subscription_document,
+        )?;
         write_settings_doc_from_entity_in_txn(
             &txn,
             SETTINGS_QUICK_COMMANDS,
@@ -1114,6 +1194,7 @@ fn is_known_portable_entity(entity: &str) -> bool {
             | "otp"
             | "proxies"
             | "proxy_groups"
+            | SUBSCRIPTIONS_ENTITY
             | "tunnels"
             | "tunnel_groups"
             | "quick_commands"
