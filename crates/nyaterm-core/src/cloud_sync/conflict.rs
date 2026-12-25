@@ -7,6 +7,7 @@ use super::{
     heads, protocol, pull_snapshot_prepared, push_snapshot_prepared,
 };
 use crate::RawPortableSnapshot;
+use crate::sync_schema::proxy_node::SUBSCRIPTIONS_ENTITY;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -63,6 +64,15 @@ fn records(
     }
 }
 
+/// Releases without node sync omit the subscriptions instead of writing none.
+fn entity<'a>(snapshot: &'a RawPortableSnapshot, key: &str) -> Option<&'a str> {
+    snapshot
+        .entities
+        .get(key)
+        .map(String::as_str)
+        .or((key == SUBSCRIPTIONS_ENTITY).then_some("[]"))
+}
+
 /// Compare portable records, never returning their names, values, or secrets.
 pub fn summarize(
     local: &RawPortableSnapshot,
@@ -85,7 +95,7 @@ pub fn summarize(
         if key == "fixed_sync_complete_kinds" {
             continue;
         }
-        let (before, after) = (local.entities.get(key), remote.entities.get(key));
+        let (before, after) = (entity(&local, key), entity(&remote, key));
         if before == after {
             continue;
         }
@@ -138,6 +148,7 @@ pub fn summarize(
                 | "otp"
                 | "proxies"
                 | "proxy_groups"
+                | SUBSCRIPTIONS_ENTITY
                 | "tunnels"
                 | "tunnel_groups"
                 | "quick_commands"

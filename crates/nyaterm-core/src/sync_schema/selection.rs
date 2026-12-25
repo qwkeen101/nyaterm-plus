@@ -69,7 +69,7 @@ impl CloudSyncCategory {
     pub fn for_kind(kind: &str) -> Option<Self> {
         Some(match kind {
             "connection" | "connection_group" | "connection_icon" => Self::Connections,
-            "proxy" | "proxy_group" => Self::Proxies,
+            "proxy" | "proxy_group" | "proxy_subscription" => Self::Proxies,
             "tunnel" | "tunnel_group" => Self::Tunnels,
             "command" | "command_category" => Self::Commands,
             "note" | "note_folder" => Self::Notes,

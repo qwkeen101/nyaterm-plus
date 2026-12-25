@@ -829,7 +829,8 @@ pub trait CloudLocalStore: Send + Sync {
         let backup = self.apply_sync_snapshot(options, snapshot)?;
         let mut applied = self.build_sync_snapshot(options)?;
         applied.recalculate_hash()?;
-        state.last_synced_content_hash = Some(applied.sync_content_hash()?);
+        let content = crate::portable_snapshot::applied_sync_content_hash(snapshot, &applied)?;
+        state.last_synced_content_hash = Some(content);
         state.last_synced_payload_hash = Some(applied.meta.payload_hash);
         self.persist_cloud_sync_state(&state)?;
         Ok((backup, state))

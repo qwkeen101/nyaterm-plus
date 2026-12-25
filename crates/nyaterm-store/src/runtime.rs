@@ -13,6 +13,7 @@ use self::maintenance::MaintenanceSchedule;
 
 use futures::channel::mpsc as futures_mpsc;
 use futures::channel::oneshot;
+use nyaterm_core::portable_snapshot::applied_sync_content_hash;
 use nyaterm_core::{
     AiSettings, AppSettingsSummary, CloudSyncSettings, CloudSyncState, CommandHistoryEntry,
     DeviceWindowManifest, Group, KeywordHighlightConfig, MainWindowState, OtpEntry, ProxyConfig,
@@ -888,7 +889,8 @@ impl nyaterm_core::CloudLocalStore for StoreBlockingClient {
                 let mut applied =
                     store.build_fixed_sync_snapshot(&options.device_id, &options.app_version)?;
                 applied.recalculate_hash()?;
-                state.last_synced_content_hash = Some(applied.sync_content_hash()?);
+                let content = applied_sync_content_hash(&snapshot, &applied)?;
+                state.last_synced_content_hash = Some(content);
                 state.last_synced_payload_hash = Some(applied.meta.payload_hash);
                 store.save_cloud_sync_state(&state)?;
                 LoadBootstrap.load(store)?;

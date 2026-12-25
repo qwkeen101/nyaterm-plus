@@ -14,8 +14,8 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use super::super::{
-    ApplyPoint, EDITS, PROCESS_ACTOR, constrain_application, generation, invalid, reconstruct,
-    secrets, write_sync_business,
+    ApplyPoint, EDITS, PROCESS_ACTOR, constrain_application, generation, invalid, nodes,
+    reconstruct, secrets, write_sync_business,
 };
 use crate::storage::{ConnectionStore, StorageError};
 use crate::sync_selection::{PreparedSelectedApply, SelectedReplica, SelectedView};
@@ -70,7 +70,8 @@ impl ConnectionStore {
         device_id: &str,
         app_version: &str,
     ) -> Result<nyaterm_core::RawPortableSnapshot, StorageError> {
-        let source = self.v4_entities()?;
+        // The replica supplies every published node and subscription value.
+        let source = self.stored_entities()?;
         let mut entities = source
             .iter()
             .map(|(key, raw)| Ok((key.clone(), serde_json::from_str::<Value>(raw)?)))
@@ -219,7 +220,7 @@ impl ConnectionStore {
         platform: KeybindingPlatform,
         objects: &mut BTreeMap<String, EncryptedSecretValue>,
     ) -> Result<(BTreeMap<String, String>, SyncProjection), StorageError> {
-        let mut entities = self.v4_entities()?;
+        let mut entities = self.selected_entities(selection)?;
         entities.insert(secrets::SELECTION.into(), serde_json::to_string(selection)?);
         let mut projection =
             project_entities(&entities, &selection.scope()).map_err(|_| invalid())?;
@@ -335,6 +336,7 @@ impl ConnectionStore {
             .map(|(key, raw)| Ok((key.clone(), serde_json::from_str::<Value>(raw)?)))
             .collect::<Result<BTreeMap<_, _>, StorageError>>()?;
         reconstruct(&mut entities, &application.effective, &scope)?;
+        let stored_nodes = nodes::seal(self, &snapshot, &entities)?;
         let txn = self.db.begin_write()?;
         let actual = txn
             .open_table(RECORDS)?
@@ -351,6 +353,7 @@ impl ConnectionStore {
             &txn,
             &snapshot,
             &mut entities,
+            &stored_nodes,
             &scope,
             &application,
             &mut observe,

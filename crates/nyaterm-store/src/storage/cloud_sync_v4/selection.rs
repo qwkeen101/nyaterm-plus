@@ -28,7 +28,7 @@ impl ConnectionStore {
         let txn = self.db.begin_write()?;
         let before = generation(&txn)?;
         drop(txn);
-        let mut entities = self.v4_entities()?;
+        let mut entities = self.selected_entities(selection)?;
         let scope = selection.scope();
         let mut projection = project_entities(&entities, &scope).map_err(|_| invalid())?;
         projection.complete.insert("connection_icon".into());

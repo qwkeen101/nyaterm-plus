@@ -3,6 +3,7 @@
 mod bound;
 use std::collections::BTreeMap;
 
+use nyaterm_core::sync_schema::proxy_node::is_node;
 use nyaterm_core::sync_schema::secrets::{
     EncryptedSecretValue, SecretReference, SecretValueCodec, payload_fields, secret_fields,
 };
@@ -375,6 +376,17 @@ fn attach_source(
     Ok(projection)
 }
 
+/// The key that `persist` installs, when the credential scope takes part.
+pub(super) fn master_key_token(
+    entities: &BTreeMap<String, Value>,
+) -> Result<Option<String>, StorageError> {
+    Ok(entities
+        .get(TOKEN)
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()?)
+}
+
 fn is_totp(raw: &Value) -> bool {
     raw.get("otp_type")
         .is_none_or(|kind| kind.as_str() == Some("totp"))
@@ -541,7 +553,16 @@ pub(super) fn bound_edits(
     let after = SecretJson(read(after));
     let mut edits = Vec::new();
     if let Some(id) = key.strip_prefix(crate::storage::PROXY_PREFIX) {
-        if before.0.get("password") != after.0.get("password") {
+        // A node's password belongs to its portable parameters, which the
+        // proxy projection already journals.
+        let password = |record: &SecretJson| {
+            record
+                .0
+                .get("password")
+                .filter(|_| !is_node(&record.0))
+                .cloned()
+        };
+        if password(&before) != password(&after) {
             edits.push(SyncFieldId::new(
                 SyncResourceId::new("inline_secret", format!("proxy/{id}")),
                 "value",
@@ -616,6 +637,10 @@ pub(super) fn validate_excluded_bindings(
             })
             .collect::<BTreeMap<_, _>>();
         for record in old.as_array().ok_or_else(invalid)? {
+            // A node carries its credential along with a changed address.
+            if kind == "proxy" && is_node(record) {
+                continue;
+            }
             let id = record
                 .get("id")
                 .and_then(Value::as_str)

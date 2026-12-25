@@ -4473,6 +4473,7 @@
       "otp": "OTP 계정",
       "proxies": "프록시",
       "proxy_groups": "프록시 그룹",
+      "proxy_subscriptions": "프록시 구독",
       "tunnels": "터널",
       "tunnel_groups": "터널 그룹",
       "quick_commands": "빠른 명령",

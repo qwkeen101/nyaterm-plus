@@ -4473,6 +4473,7 @@
       "otp": "OTP 账户",
       "proxies": "代理",
       "proxy_groups": "代理分组",
+      "proxy_subscriptions": "节点订阅",
       "tunnels": "隧道",
       "tunnel_groups": "隧道分组",
       "quick_commands": "快捷命令",

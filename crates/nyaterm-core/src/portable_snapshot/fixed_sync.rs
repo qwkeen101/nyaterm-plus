@@ -6,6 +6,9 @@ use crate::portable_snapshot::{
     BROWSER_SYNC_SNAPSHOT_SCHEMA_VERSION, FIXED_SYNC_SNAPSHOT_SCHEMA_VERSION,
     PortableSnapshotError, PortableSnapshotKind, RawPortableSnapshot, is_fixed_sync_schema,
 };
+use crate::sync_schema::proxy_node::{
+    SUBSCRIPTION_KIND, SUBSCRIPTIONS_ENTITY, is_unknown_to_older_releases,
+};
 use crate::sync_schema::{
     CORE_KINDS, FIXED_CLOUD_SYNC_SCOPE, SyncFieldId, SyncProjection, apply_record, project_entities,
 };
@@ -37,8 +40,35 @@ pub fn project_fixed_sync_entities(
             return Err(PortableSnapshotError::CorruptPayload);
         }
         projection.complete = complete;
+        // Older releases reject kinds they do not know in the list above, so
+        // the subscription entity announces its own completeness.
+        if source.entities.contains_key(SUBSCRIPTIONS_ENTITY) {
+            projection.complete.insert(SUBSCRIPTION_KIND.into());
+        }
     }
     Ok(projection)
+}
+
+/// The content hash to remember after `remote` was applied as `applied`.
+///
+/// Nodes and subscriptions kept from this device are missing in a snapshot of
+/// an older release. Remembering that snapshot's hash leaves them as a local
+/// change, so the next sync uploads them.
+pub fn applied_sync_content_hash(
+    remote: &RawPortableSnapshot,
+    applied: &RawPortableSnapshot,
+) -> Result<String, PortableSnapshotError> {
+    let published = project_fixed_sync_entities(remote)?.values;
+    let kept = project_fixed_sync_entities(applied)?.values;
+    let missing_remotely = kept.keys().any(|key| {
+        !published.contains_key(key)
+            && SyncFieldId::from_key(key).is_some_and(|field| is_unknown_to_older_releases(&field))
+    });
+    if missing_remotely {
+        remote.sync_content_hash()
+    } else {
+        applied.sync_content_hash()
+    }
 }
 
 /// Projection for cloud transport only. Full backups retain their public data
@@ -47,7 +77,7 @@ pub fn project_fixed_sync_snapshot(
     source: &RawPortableSnapshot,
 ) -> Result<RawPortableSnapshot, PortableSnapshotError> {
     let projection = project_fixed_sync_entities(source)?;
-    let complete = projection.complete.clone();
+    let mut complete = projection.complete.clone();
     let mut records: BTreeMap<(String, String), Value> = BTreeMap::new();
     for (key, value) in projection.values {
         let field = SyncFieldId::from_key(&key).ok_or(PortableSnapshotError::CorruptPayload)?;
@@ -77,6 +107,9 @@ pub fn project_fixed_sync_snapshot(
         ),
         ("notes".into(), json!({"notes":[],"folders":[]})),
     ]);
+    if complete.remove(SUBSCRIPTION_KIND) {
+        entities.insert(SUBSCRIPTIONS_ENTITY.into(), json!([]));
+    }
     for ((kind, id), fields) in records {
         let mut record =
             apply_record(&kind, &Value::Null, &fields).map_err(PortableSnapshotError::Codec)?;
@@ -87,6 +120,7 @@ pub fn project_fixed_sync_snapshot(
             "connection_icon" => ("sessions", "custom_icons"),
             "proxy" => ("proxies", ""),
             "proxy_group" => ("proxy_groups", ""),
+            SUBSCRIPTION_KIND => (SUBSCRIPTIONS_ENTITY, ""),
             "tunnel" => ("tunnels", ""),
             "tunnel_group" => ("tunnel_groups", ""),
             "command" => ("quick_commands", "commands"),
@@ -134,8 +168,8 @@ mod tests {
     use serde_json::json;
 
     use crate::portable_snapshot::{
-        PortableSnapshotError, RawPortableSnapshot, project_fixed_sync_snapshot,
-        validate_raw_snapshot,
+        PortableSnapshotError, RawPortableSnapshot, applied_sync_content_hash,
+        project_fixed_sync_snapshot, validate_raw_snapshot,
     };
 
     #[test]
@@ -267,6 +301,52 @@ mod browser_tests {
                 .meta
                 .schema_version,
             6
+        );
+    }
+
+    #[test]
+    fn nodes_and_subscriptions_travel_and_an_empty_catalog_keeps_the_released_hash() {
+        let mut source = RawPortableSnapshot::sync("device", "version");
+        let released = source.sync_content_hash().unwrap();
+        source
+            .entities
+            .insert("proxy_subscriptions".into(), json!([]).to_string());
+        assert_eq!(source.sync_content_hash().unwrap(), released);
+
+        source.entities.insert(
+            "proxies".into(),
+            json!([{"id":"node","name":"Node","protocol":"trojan","host":"node.example",
+                "port":443,"password":"fixture-node-secret"}])
+            .to_string(),
+        );
+        source.entities.insert(
+            "proxy_subscriptions".into(),
+            json!([{"id":"sub","name":"Sub","url":"https://sub.example","last_updated_at":7}])
+                .to_string(),
+        );
+        let fixed = project_fixed_sync_snapshot(&source).unwrap();
+        validate_raw_snapshot(&fixed).unwrap();
+        assert_ne!(fixed.sync_content_hash().unwrap(), released);
+        assert!(fixed.entities["proxies"].contains("fixture-node-secret"));
+        assert!(fixed.entities["proxy_subscriptions"].contains("https://sub.example"));
+        assert!(!fixed.entities["proxy_subscriptions"].contains("last_updated_at"));
+        // Older releases reject kinds they do not know in this list.
+        assert!(!fixed.entities["fixed_sync_complete_kinds"].contains("proxy_subscription"));
+        assert_eq!(
+            project_fixed_sync_snapshot(&fixed).unwrap().entities,
+            fixed.entities
+        );
+
+        // A remote without them was applied while this device kept its own.
+        let mut remote = fixed.clone();
+        remote.entities.remove("proxy_subscriptions");
+        assert_eq!(
+            applied_sync_content_hash(&remote, &fixed).unwrap(),
+            remote.sync_content_hash().unwrap()
+        );
+        assert_eq!(
+            applied_sync_content_hash(&fixed, &fixed).unwrap(),
+            fixed.sync_content_hash().unwrap()
         );
     }
 }

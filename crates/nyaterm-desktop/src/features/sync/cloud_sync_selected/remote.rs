@@ -1,5 +1,6 @@
 use super::invalid;
 use nyaterm_core::cloud_sync::{CloudSyncRemote, remote_path};
+use nyaterm_core::sync_schema::proxy_node::keep_known_nodes;
 use nyaterm_core::sync_schema::{FIXED_CLOUD_SYNC_SCOPE, SyncValues};
 use nyaterm_core::{CloudSyncError, CloudSyncSettings, LocalCloudSyncOptions};
 use nyaterm_store::StoreBlockingClient;
@@ -86,7 +87,8 @@ pub(super) fn read(
                 .signature
                 .push((format!("legacy/{hash}"), hash.clone()));
             if !local.legacy_inputs.contains_key(&hash) {
-                let current = nyaterm_core::portable_snapshot::project_fixed_sync_entities(&raw)?;
+                let mut current =
+                    nyaterm_core::portable_snapshot::project_fixed_sync_entities(&raw)?;
                 let mut replica = SyncReplica::new(Uuid::new_v4());
                 if let Some(clock) = &raw.meta.sync_clock {
                     for (parent, previous) in &local.legacy_clocks {
@@ -100,6 +102,7 @@ pub(super) fn read(
                 let baseline = replica
                     .materialize(&SyncValues::new(), &FIXED_CLOUD_SYNC_SCOPE)
                     .map_err(|_| invalid())?;
+                keep_known_nodes(&baseline, &mut current);
                 replica
                     .capture(&baseline, &current, &FIXED_CLOUD_SYNC_SCOPE)
                     .map_err(|_| invalid())?;

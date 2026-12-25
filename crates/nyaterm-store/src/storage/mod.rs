@@ -752,45 +752,56 @@ impl ConnectionStore {
         } else {
             None
         };
+        let stored = self.list_raw_by_prefix(PROXIES_TABLE, PROXY_PREFIX)?;
         let mut encrypted = proxies.to_vec();
         for proxy in &mut encrypted {
+            let key = entity_key(PROXY_PREFIX, &proxy.id);
+            let stored = stored
+                .iter()
+                .find(|(stored_key, _)| *stored_key == key)
+                .and_then(|(_, bytes)| serde_json::from_slice::<serde_json::Value>(bytes).ok())
+                .unwrap_or_default();
             if let Some(password) = proxy
                 .password
                 .as_ref()
                 .filter(|password| !password.is_empty())
             {
-                proxy.password = Some(
-                    format!(
-                        "{PROXY_SECRET_PREFIX}{}",
-                        crypto.encrypt_secret(
-                            token.as_deref().ok_or(StorageError::MissingMasterKey)?,
-                            password.expose_secret()
-                        )?
-                    )
-                    .into(),
-                );
+                let sealed = seal_proxy_secret(
+                    &crypto,
+                    token.as_deref(),
+                    stored.get("password").and_then(serde_json::Value::as_str),
+                    password.expose_secret(),
+                )?;
+                proxy.password = Some(sealed.into());
             }
-            if let Some(opts) = proxy.node_options.as_mut() {
-                if let Some(obfs_password) = opts
+            if let Some(opts) = proxy.node_options.as_mut()
+                && let Some(obfs_password) = opts
                     .obfs_password
                     .as_ref()
                     .filter(|password| !password.is_empty())
-                {
-                    opts.obfs_password = Some(
-                        format!(
-                            "{PROXY_SECRET_PREFIX}{}",
-                            crypto.encrypt_secret(
-                                token.as_deref().ok_or(StorageError::MissingMasterKey)?,
-                                obfs_password.expose_secret()
-                            )?
-                        )
-                        .into(),
-                    );
-                }
+            {
+                let sealed = seal_proxy_secret(
+                    &crypto,
+                    token.as_deref(),
+                    stored
+                        .pointer("/node_options/obfs_password")
+                        .and_then(serde_json::Value::as_str),
+                    obfs_password.expose_secret(),
+                )?;
+                opts.obfs_password = Some(sealed.into());
             }
         }
+        // Touch only what changed: rewriting every record would journal each
+        // proxy as edited and could override another device's newer values.
+        let kept = encrypted
+            .iter()
+            .map(|proxy| entity_key(PROXY_PREFIX, &proxy.id))
+            .collect::<std::collections::HashSet<_>>();
         let txn = self.db.begin_write()?;
-        clear_prefix_in_txn(&txn, PROXIES_TABLE, PROXY_PREFIX)?;
+        for (key, _) in stored.iter().filter(|(key, _)| !kept.contains(key)) {
+            cloud_sync_v4::record_remove(&txn, PROXIES_TABLE, key)?;
+            txn.open_table(PROXIES_TABLE)?.remove(key.as_str())?;
+        }
         for proxy in &encrypted {
             write_json_in_txn(
                 &txn,
@@ -836,6 +847,20 @@ impl ConnectionStore {
         Ok(subscriptions)
     }
 
+    /// The saved records as they are at rest, with unknown fields and
+    /// encrypted URLs.
+    fn stored_proxy_subscriptions(&self) -> Result<Vec<serde_json::Value>, StorageError> {
+        let mut value =
+            self.load_settings_doc_value(SETTINGS_PROXY_SUBSCRIPTIONS, serde_json::json!({}))?;
+        match value.get_mut("subscriptions").map(serde_json::Value::take) {
+            Some(serde_json::Value::Array(records)) => Ok(records),
+            None | Some(serde_json::Value::Null) => Ok(Vec::new()),
+            Some(_) => Err(StorageError::InvalidData(
+                "Invalid proxy subscription catalog".into(),
+            )),
+        }
+    }
+
     pub fn replace_proxy_subscriptions(
         &self,
         subscriptions: &[ProxySubscription],
@@ -846,16 +871,21 @@ impl ConnectionStore {
         } else {
             None
         };
+        let stored = self.stored_proxy_subscriptions()?;
         let mut encrypted = subscriptions.to_vec();
         for subscription in &mut encrypted {
             if !subscription.url.is_empty() {
-                subscription.url = format!(
-                    "{PROXY_SECRET_PREFIX}{}",
-                    crypto.encrypt_secret(
-                        token.as_deref().ok_or(StorageError::MissingMasterKey)?,
-                        subscription.url.expose_secret(),
-                    )?
-                )
+                let stored = stored
+                    .iter()
+                    .find(|record| record["id"] == subscription.id.as_str())
+                    .and_then(|record| record.get("url"))
+                    .and_then(serde_json::Value::as_str);
+                subscription.url = seal_proxy_secret(
+                    &crypto,
+                    token.as_deref(),
+                    stored,
+                    subscription.url.expose_secret(),
+                )?
                 .into();
             }
         }
@@ -2792,6 +2822,40 @@ fn encrypt_string_secret(
 
 fn optional_secret_present(value: &Option<nyaterm_core::SecretString>) -> bool {
     value.as_ref().is_some_and(|value| !value.is_empty())
+}
+
+/// `None` for a value that was stored before proxy secrets were encrypted.
+fn open_proxy_secret(
+    crypto: &CredentialCrypto,
+    token: Option<&str>,
+    stored: &str,
+) -> Result<Option<String>, StorageError> {
+    let Some(ciphertext) = stored.strip_prefix(PROXY_SECRET_PREFIX) else {
+        return Ok(None);
+    };
+    let token = token.ok_or(StorageError::MissingMasterKey)?;
+    Ok(Some(crypto.decrypt_secret(token, ciphertext)?))
+}
+
+/// Every encryption yields different bytes, so an unchanged secret keeps its
+/// stored ciphertext. Otherwise a mere save would look like an edit to sync.
+fn seal_proxy_secret(
+    crypto: &CredentialCrypto,
+    token: Option<&str>,
+    stored: Option<&str>,
+    plaintext: &str,
+) -> Result<String, StorageError> {
+    let token = token.ok_or(StorageError::MissingMasterKey)?;
+    if let Some(stored) = stored
+        && let Ok(Some(current)) = open_proxy_secret(crypto, Some(token), stored)
+        && current == plaintext
+    {
+        return Ok(stored.to_owned());
+    }
+    Ok(format!(
+        "{PROXY_SECRET_PREFIX}{}",
+        crypto.encrypt_secret(token, plaintext)?
+    ))
 }
 
 fn write_json_in_txn<T>(

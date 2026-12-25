@@ -4473,6 +4473,7 @@
       "otp": "OTP accounts",
       "proxies": "Proxies",
       "proxy_groups": "Proxy groups",
+      "proxy_subscriptions": "Proxy subscriptions",
       "tunnels": "Tunnels",
       "tunnel_groups": "Tunnel groups",
       "quick_commands": "Quick commands",

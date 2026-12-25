@@ -2,6 +2,7 @@
 pub mod ai;
 pub mod encryption;
 pub mod keybindings;
+pub mod proxy_node;
 pub mod secrets;
 pub mod selection;
 mod spice;
@@ -175,6 +176,9 @@ pub fn valid_fixed_cloud_sync_value(field: &SyncFieldId, value: &Value) -> bool 
             })
         }) && pick(value, connection_fields(name)) == *value;
     }
+    if kind == "proxy" && name == proxy_node::NODE {
+        return proxy_node::is_valid(value);
+    }
     if matches!(kind, "proxy" | "tunnel") && name == "endpoint" {
         return value
             .as_object()
@@ -209,6 +213,7 @@ pub const CORE_KINDS: &[&str] = &[
     "connection_icon",
     "proxy",
     "proxy_group",
+    proxy_node::SUBSCRIPTION_KIND,
     "tunnel",
     "tunnel_group",
     "command",
@@ -225,6 +230,13 @@ pub const SECRET_KINDS: &[&str] = &[
     "inline_secret",
     "ai_secret",
 ];
+
+/// Whether a review of this field must mask its values. Node parameters and
+/// subscription URLs hold credentials although they belong to portable kinds.
+pub fn is_secret_field(field: &SyncFieldId) -> bool {
+    SECRET_KINDS.contains(&field.resource.kind.as_str()) || proxy_node::is_secret_field(field)
+}
+
 pub const PREFERENCE_FIELDS: &[(&str, &str)] = &[
     ("appearance", "theme"),
     ("appearance", "theme_mode"),
@@ -382,9 +394,15 @@ pub fn project_record(kind: &str, source: &Value) -> Result<Value, String> {
         "connection_icon" => &["name", "data_url"],
         "proxy_group" | "tunnel_group" => &["name", "sort_order"],
         "command_category" => &["name", "parent_id", "sort_order"],
+        proxy_node::SUBSCRIPTION_KIND => proxy_node::SUBSCRIPTION_FIELDS,
         "proxy" | "tunnel" => {
             let mut result = pick(source, &["name", "group_id"]);
             result["endpoint"] = pick(source, network_endpoint_fields(kind));
+            if kind == "proxy"
+                && let Some(node) = proxy_node::project(source)
+            {
+                result[proxy_node::NODE] = node;
+            }
             if kind == "tunnel"
                 && let Some(value) = source.get("auto_open")
             {
@@ -572,6 +590,9 @@ pub fn apply_record(kind: &str, original: &Value, projected: &Value) -> Result<V
             .expect("projection object")
             .keys()
         {
+            if kind == "proxy" && field == proxy_node::NODE {
+                continue;
+            }
             if matches!(kind, "proxy" | "tunnel") && field == "endpoint" {
                 if let Some(object) = result.as_object_mut() {
                     for key in network_endpoint_fields(kind) {
@@ -586,7 +607,7 @@ pub fn apply_record(kind: &str, original: &Value, projected: &Value) -> Result<V
         }
     }
     for (field, value) in fields {
-        if !supports_field(kind, field) {
+        if !supports_field(kind, field) || (kind == "proxy" && field == proxy_node::NODE) {
             continue;
         }
         if matches!(kind, "proxy" | "tunnel") && field == "endpoint" {
@@ -694,6 +715,9 @@ pub fn apply_record(kind: &str, original: &Value, projected: &Value) -> Result<V
             result[field] = value.clone();
         }
     }
+    if kind == "proxy" {
+        proxy_node::apply(original, &mut result, fields.get(proxy_node::NODE))?;
+    }
     Ok(result)
 }
 
@@ -742,6 +766,7 @@ pub fn supports_field(kind: &str, field: &str) -> bool {
     }
     if matches!(kind, "proxy" | "tunnel") {
         return matches!(field, "name" | "group_id" | "endpoint")
+            || (kind == "proxy" && field == proxy_node::NODE)
             || (kind == "tunnel" && field == "auto_open");
     }
     if kind == "theme" {
@@ -949,6 +974,10 @@ pub fn project_entities(
         ),
         ("proxies", vec![("", "proxy")]),
         ("proxy_groups", vec![("", "proxy_group")]),
+        (
+            proxy_node::SUBSCRIPTIONS_ENTITY,
+            vec![("", proxy_node::SUBSCRIPTION_KIND)],
+        ),
         ("tunnels", vec![("", "tunnel")]),
         ("tunnel_groups", vec![("", "tunnel_group")]),
         (

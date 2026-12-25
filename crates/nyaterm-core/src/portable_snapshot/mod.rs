@@ -8,6 +8,8 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 use zip::write::SimpleFileOptions;
 
+use crate::sync_schema::proxy_node::SUBSCRIPTIONS_ENTITY;
+
 const PORTABLE_SNAPSHOT_SCHEMA_VERSION: u32 = 3;
 
 /// Schema a backup declares once it carries a record older builds cannot read.
@@ -42,7 +44,9 @@ pub use encryption::{decrypt_snapshot_bytes, encrypt_snapshot_bytes};
 mod sync_clock;
 pub use sync_clock::SnapshotSyncClock;
 mod fixed_sync;
-pub use fixed_sync::{project_fixed_sync_entities, project_fixed_sync_snapshot};
+pub use fixed_sync::{
+    applied_sync_content_hash, project_fixed_sync_entities, project_fixed_sync_snapshot,
+};
 
 mod v2;
 pub use v2::convert_v2_snapshot;
@@ -207,7 +211,16 @@ impl RawPortableSnapshot {
     /// every entity. The historical payload hash remains a wire contract.
     pub fn sync_content_hash(&self) -> Result<String, PortableSnapshotError> {
         if self.meta.snapshot_kind == PortableSnapshotKind::Sync {
-            let fixed = project_fixed_sync_snapshot(self)?;
+            let mut fixed = project_fixed_sync_snapshot(self)?;
+            // A device without subscriptions has not changed since the last
+            // release that never wrote this entity.
+            if fixed
+                .entities
+                .get(SUBSCRIPTIONS_ENTITY)
+                .is_some_and(|raw| raw == "[]")
+            {
+                fixed.entities.remove(SUBSCRIPTIONS_ENTITY);
+            }
             return Ok(format!(
                 "entities-v1:{}",
                 calculate_entities_hash(&fixed.entities)?
@@ -257,6 +270,7 @@ const USER_CONTENT_ENTITIES: &[&str] = &[
     "otp",
     "proxies",
     "proxy_groups",
+    SUBSCRIPTIONS_ENTITY,
     "tunnels",
     "tunnel_groups",
     "quick_commands",

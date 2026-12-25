@@ -222,8 +222,14 @@ pub struct ProxyConfig {
 
 impl ProxyConfig {
     pub fn is_singbox_protocol(&self) -> bool {
-        matches!(self.protocol.as_str(), "vless" | "hysteria2" | "trojan")
+        is_singbox_protocol(&self.protocol)
     }
+}
+
+/// Protocols dialed by the sing-box helper. Unlike SOCKS and HTTP proxies they
+/// need the credential and transport options stored with the address.
+pub fn is_singbox_protocol(protocol: &str) -> bool {
+    matches!(protocol, "vless" | "hysteria2" | "trojan")
 }
 
 impl std::fmt::Debug for ProxyConfig {

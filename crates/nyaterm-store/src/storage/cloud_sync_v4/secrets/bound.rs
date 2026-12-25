@@ -2,6 +2,7 @@
 //! destination. A remotely changed destination cannot inherit a local secret.
 use std::collections::{BTreeMap, BTreeSet};
 
+use nyaterm_core::sync_schema::proxy_node::is_node;
 use nyaterm_core::sync_schema::secrets::{EncryptedSecretValue, SecretValueCodec};
 use nyaterm_core::sync_schema::selection::CloudSyncSelection;
 use nyaterm_core::sync_schema::{
@@ -176,6 +177,7 @@ pub(super) fn attach(
         .ok_or_else(invalid)?
         .iter()
         .filter(|_| includes("inline_secret"))
+        .filter(|source| !is_node(source))
     {
         let stored = source.get("password").unwrap_or(&Value::Null);
         if stored.is_null() || stored.as_str() == Some("") {
@@ -358,7 +360,10 @@ pub(super) fn reconstruct(
                         target["auth"]["has_password"] = json!(false);
                     }
                 } else if target_kind == "proxy" {
-                    target["password"] = Value::Null;
+                    // It became a node, whose password is portable.
+                    if !is_node(target) {
+                        target["password"] = Value::Null;
+                    }
                 } else {
                     target["api_key"] = Value::Null;
                     target["extra_headers"] = json!([]);
@@ -376,6 +381,10 @@ pub(super) fn reconstruct(
                 .get(&reference.version)
                 .ok_or_else(invalid)?;
             let (target_kind, target) = target_mut(entities, &resource)?.ok_or_else(invalid)?;
+            if target_kind == "proxy" && is_node(target) {
+                // Older releases also published node passwords this way.
+                continue;
+            }
             if binding(target_kind, target)? != encrypted["binding"] {
                 return Err(invalid());
             }
@@ -459,6 +468,10 @@ pub(super) fn persist(
             .ok_or_else(invalid)?
             .iter()
             .find(|record| record["id"] == local_id);
+        if category == "proxy" && desired.is_some_and(is_node) {
+            // Node secrets were sealed and written with the proxy itself.
+            continue;
+        }
         let key = entity_key(prefix, local_id);
         let current = txn
             .open_table(table)?

@@ -1,4 +1,5 @@
 //! V4 configuration application uses domain transactions, never backup restore.
+mod nodes;
 mod rotation;
 mod secrets;
 mod selection;
@@ -7,6 +8,10 @@ mod trust;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
 
+use nyaterm_core::sync_schema::proxy_node::{
+    SUBSCRIPTION_KIND, SUBSCRIPTIONS_ENTITY, keep_known_nodes,
+};
+use nyaterm_core::sync_schema::selection::CloudSyncSelection;
 use nyaterm_core::sync_schema::{
     FIXED_CLOUD_SYNC_SCOPE, SyncFieldId, SyncProjection, SyncScope, SyncValues, apply_record,
     encryption, project_entities, project_record,
@@ -24,10 +29,11 @@ use super::notes::{replace_notes_snapshot_in_txn, validate_notes_snapshot};
 use super::{
     CONNECTION_PASSWORD_PREFIX, CONNECTION_PREFIX, CONNECTIONS_TABLE, CREDENTIALS_TABLE,
     ConnectionStore, GROUP_PREFIX, GROUPS_TABLE, META_TABLE, PROXIES_TABLE, PROXY_PREFIX,
-    PreparedConnectionForStorage, SETTINGS_DEFAULT, SETTINGS_PROXY_GROUPS, SETTINGS_QUICK_COMMANDS,
-    SETTINGS_TABLE, SETTINGS_TUNNEL_GROUPS, StorageError, TUNNEL_PREFIX, TUNNELS_TABLE,
-    current_time_ms, entity_key, remove_connection_indexes_for_ids,
-    save_connection_with_clean_indexes_in_txn, save_group_in_txn, write_json_in_txn,
+    PreparedConnectionForStorage, SETTINGS_DEFAULT, SETTINGS_PROXY_GROUPS,
+    SETTINGS_PROXY_SUBSCRIPTIONS, SETTINGS_QUICK_COMMANDS, SETTINGS_TABLE, SETTINGS_TUNNEL_GROUPS,
+    StorageError, TUNNEL_PREFIX, TUNNELS_TABLE, current_time_ms, entity_key,
+    remove_connection_indexes_for_ids, save_connection_with_clean_indexes_in_txn, save_group_in_txn,
+    write_json_in_txn,
 };
 use crate::sync_v4::{LocalReplica, LocalView, PreparedApply};
 
@@ -157,6 +163,13 @@ fn project_entry(key: &str, bytes: Option<&[u8]>) -> Result<SyncProjection, Stor
         SETTINGS_PROXY_GROUPS => (
             "proxy_groups",
             source.get("groups").cloned().unwrap_or_else(|| json!([])),
+        ),
+        SETTINGS_PROXY_SUBSCRIPTIONS => (
+            SUBSCRIPTIONS_ENTITY,
+            source
+                .get("subscriptions")
+                .cloned()
+                .unwrap_or_else(|| json!([])),
         ),
         SETTINGS_TUNNEL_GROUPS => (
             "tunnel_groups",
@@ -440,7 +453,8 @@ impl ConnectionStore {
         // or restores vault/settings tables from a remote backup.
         let destination = format!("snapshot-apply/{}", Uuid::new_v4());
         let view = self.load_v4_view(&destination, password, &FIXED_CLOUD_SYNC_SCOPE)?;
-        let incoming = nyaterm_core::portable_snapshot::project_fixed_sync_entities(snapshot)?;
+        let mut incoming = nyaterm_core::portable_snapshot::project_fixed_sync_entities(snapshot)?;
+        keep_known_nodes(&view.projection.values, &mut incoming);
         let mut desired = view.projection.clone();
         desired.values.retain(|key, _| {
             SyncFieldId::from_key(key)
@@ -530,7 +544,7 @@ impl ConnectionStore {
     }
 
     pub(super) fn v4_backup_sessions(&self) -> Result<Value, StorageError> {
-        let entities = self.v4_entities()?;
+        let entities = self.stored_entities()?;
         let mut sessions: Value = serde_json::from_str(&entities["sessions"])?;
         for connection in sessions["connections"].as_array_mut().ok_or_else(invalid)? {
             let id = connection
@@ -552,6 +566,25 @@ impl ConnectionStore {
     }
 
     fn v4_entities(&self) -> Result<BTreeMap<String, String>, StorageError> {
+        let mut entities = self.stored_entities()?;
+        nodes::open(self, &mut entities)?;
+        Ok(entities)
+    }
+
+    /// An excluded proxy category must not even be decrypted. Its stored bytes
+    /// only take part as local values that no plan may change.
+    fn selected_entities(
+        &self,
+        selection: &CloudSyncSelection,
+    ) -> Result<BTreeMap<String, String>, StorageError> {
+        if selection.includes("proxy") {
+            self.v4_entities()
+        } else {
+            self.stored_entities()
+        }
+    }
+
+    fn stored_entities(&self) -> Result<BTreeMap<String, String>, StorageError> {
         // The V4 input boundary deliberately does not build a backup: command
         // history, trust stores, cloud authentication and vault tables are not
         // read just to check whether a portable user field changed.
@@ -586,6 +619,10 @@ impl ConnectionStore {
             serde_json::to_string(
                 &self.list_raw_json_values_by_prefix(PROXIES_TABLE, PROXY_PREFIX)?,
             )?,
+        );
+        entities.insert(
+            SUBSCRIPTIONS_ENTITY.into(),
+            serde_json::to_string(&self.stored_proxy_subscriptions()?)?,
         );
         entities.insert(
             "tunnels".into(),
@@ -851,6 +888,7 @@ impl ConnectionStore {
         prepared.local.deferred = application.deferred.clone();
         prepared.local.kept.clear();
         prepared.local.scope = prepared.plan.scope;
+        let stored_nodes = nodes::seal(self, &snapshot, &entities)?;
         let txn = self.db.begin_write()?;
         let current_hash = txn
             .open_table(REPLICAS)?
@@ -864,6 +902,7 @@ impl ConnectionStore {
             &txn,
             &snapshot,
             &mut entities,
+            &stored_nodes,
             &prepared.local.scope,
             &application,
             &mut observe,
@@ -907,6 +946,7 @@ fn write_sync_business(
     txn: &redb::WriteTransaction,
     snapshot: &BTreeMap<String, String>,
     entities: &mut BTreeMap<String, Value>,
+    stored_nodes: &nodes::StoredNodes,
     scope: &SyncScope,
     application: &SyncApplication,
     observe: &mut impl FnMut(ApplyPoint),
@@ -988,18 +1028,21 @@ fn write_sync_business(
         }
     }
     observe(ApplyPoint::Groups);
-    for (entity, table, prefix) in [
-        ("proxies", PROXIES_TABLE, PROXY_PREFIX),
-        ("tunnels", TUNNELS_TABLE, TUNNEL_PREFIX),
-    ] {
-        write_collection(
-            txn,
-            table,
-            prefix,
-            &serde_json::from_str::<Value>(&snapshot[entity])?,
-            &entities[entity],
-        )?;
-    }
+    write_collection(
+        txn,
+        PROXIES_TABLE,
+        PROXY_PREFIX,
+        &stored_nodes.proxies.before,
+        &stored_nodes.proxies.after,
+    )?;
+    nodes::write_subscriptions(txn, &stored_nodes.subscriptions)?;
+    write_collection(
+        txn,
+        TUNNELS_TABLE,
+        TUNNEL_PREFIX,
+        &serde_json::from_str::<Value>(&snapshot["tunnels"])?,
+        &entities["tunnels"],
+    )?;
     for (entity, key, wrapped) in [
         ("proxy_groups", SETTINGS_PROXY_GROUPS, true),
         ("tunnel_groups", SETTINGS_TUNNEL_GROUPS, true),
@@ -1429,6 +1472,7 @@ fn reconstruct(
         ("sessions", "custom_icons", "connection_icon"),
         ("proxies", "", "proxy"),
         ("proxy_groups", "", "proxy_group"),
+        (SUBSCRIPTIONS_ENTITY, "", SUBSCRIPTION_KIND),
         ("tunnels", "", "tunnel"),
         ("tunnel_groups", "", "tunnel_group"),
         ("quick_commands", "commands", "command"),
@@ -1707,6 +1751,11 @@ fn validate_relationships(entities: &BTreeMap<String, Value>) -> Result<(), Stor
         serde_json::from_value(entities["proxies"].clone())?;
     let proxy_groups: Vec<nyaterm_core::ProxyGroup> =
         serde_json::from_value(entities["proxy_groups"].clone())?;
+    // A subscription whose group or nodes are gone still works, so only its
+    // shape is checked here.
+    if let Some(subscriptions) = entities.get(SUBSCRIPTIONS_ENTITY) {
+        serde_json::from_value::<Vec<nyaterm_core::ProxySubscription>>(subscriptions.clone())?;
+    }
     let tunnels: Vec<nyaterm_core::TunnelConfig> =
         serde_json::from_value(entities["tunnels"].clone())?;
     let tunnel_groups: Vec<nyaterm_core::TunnelGroup> =

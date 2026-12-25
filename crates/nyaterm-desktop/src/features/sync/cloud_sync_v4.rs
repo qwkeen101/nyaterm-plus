@@ -147,9 +147,7 @@ impl Preview {
                                 if candidate.value == "deleted" {
                                     return "∅".into();
                                 }
-                                if nyaterm_core::sync_schema::SECRET_KINDS
-                                    .contains(&conflict.field.resource.kind.as_str())
-                                {
+                                if nyaterm_core::sync_schema::is_secret_field(&conflict.field) {
                                     return format!("•••• ({})", index + 1);
                                 }
                                 replica

@@ -455,7 +455,8 @@ fn both_sync_modes_round_trip_all_core_collections_edits_relationships_and_delet
             "groups":[{"id":"cg","name":"Connections"}],
             "custom_icons":[{"id":"ci","name":"Icon","data_url":"data:image/png;base64,AA=="}]
         }).to_string());
-        fixture.entities.insert("proxies".into(), json!([{"id":"proxy","name":"Proxy","protocol":"socks5","host":"proxy.example","port":1080,"group_id":"pg"}]).to_string());
+        fixture.entities.insert("proxies".into(), json!([{"id":"proxy","name":"Proxy","protocol":"socks5","host":"proxy.example","port":1080,"group_id":"pg"},{"id":"node","name":"Node","protocol":"hysteria2","host":"node.example","port":443,"password":"fixture-node-secret","node_options":{"obfs_type":"salamander","obfs_password":"fixture-obfs-secret"},"subscription_id":"subscription","subscription_node_key":"Node"}]).to_string());
+        fixture.entities.insert("proxy_subscriptions".into(), json!([{"id":"subscription","name":"Subscription","url":"https://fixture-url-secret.example","group_id":"pg","auto_update_hours":12}]).to_string());
         fixture.entities.insert(
             "proxy_groups".into(),
             json!([{"id":"pg","name":"Proxies"}]).to_string(),
@@ -542,6 +543,14 @@ fn both_sync_modes_round_trip_all_core_collections_edits_relationships_and_delet
                     .unwrap();
             }
             baseline = projection.values.clone();
+            let at_rest = format!(
+                "{:?}{:?}",
+                target
+                    .list_raw_json_values_by_prefix(super::PROXIES_TABLE, super::PROXY_PREFIX)
+                    .unwrap(),
+                target.stored_proxy_subscriptions().unwrap()
+            );
+            assert!(!at_rest.contains("fixture-"), "secrets must stay encrypted");
             for key in [super::SETTINGS_PROXY_GROUPS, super::SETTINGS_TUNNEL_GROUPS] {
                 assert_eq!(
                     target.load_settings_doc_value(key, json!({})).unwrap()["future_local"],

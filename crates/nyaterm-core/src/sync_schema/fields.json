@@ -141,13 +141,50 @@
       "port": "portable:endpoint",
       "command": "local",
       "username": "portable:endpoint",
-      "password": "secret",
+      "password": "conditional:node",
       "password_id": "portable:endpoint",
       "group_id": "portable:group_id",
-      "node_options": "local",
-      "subscription_id": "local",
-      "subscription_node_key": "local",
-      "subscription_custom_name": "local"
+      "node_options": "conditional:node",
+      "subscription_id": "conditional:node",
+      "subscription_node_key": "conditional:node",
+      "subscription_custom_name": "conditional:node"
+    }
+  },
+  "ProxyNodeOptions": {
+    "source": "models/network.rs",
+    "fields": {
+      "sni": "portable:node",
+      "insecure": "portable:node",
+      "alpn": "portable:node",
+      "fingerprint": "portable:node",
+      "security": "portable:node",
+      "flow": "portable:node",
+      "encryption": "portable:node",
+      "transport": "portable:node",
+      "transport_path": "portable:node",
+      "transport_host": "portable:node",
+      "service_name": "portable:node",
+      "reality_public_key": "portable:node",
+      "reality_short_id": "portable:node",
+      "obfs_type": "portable:node",
+      "obfs_password": "portable:node",
+      "ports": "portable:node",
+      "pin_sha256": "portable:node",
+      "up_mbps": "portable:node",
+      "down_mbps": "portable:node"
+    }
+  },
+  "ProxySubscription": {
+    "source": "models/network.rs",
+    "fields": {
+      "id": "identity",
+      "name": "portable:name",
+      "url": "portable:url",
+      "group_id": "portable:group_id",
+      "last_updated_at": "local",
+      "last_fetched_count": "local",
+      "auto_update_hours": "portable:auto_update_hours",
+      "last_update_error": "local"
     }
   },
   "TunnelConfig": {

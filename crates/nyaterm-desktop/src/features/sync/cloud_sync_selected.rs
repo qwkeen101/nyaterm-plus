@@ -7,7 +7,7 @@ use super::cloud_sync_v4::{ConflictSummary, PreviewSummary, SyncReport};
 use nyaterm_core::cloud_sync::control::CloudSyncOperationControl;
 use nyaterm_core::sync_schema::keybindings::KeybindingPlatform;
 use nyaterm_core::sync_schema::selection::CloudSyncCategory;
-use nyaterm_core::sync_schema::{SECRET_KINDS, SyncFieldId};
+use nyaterm_core::sync_schema::{SyncFieldId, is_secret_field};
 use nyaterm_core::{CloudSyncError, CloudSyncSettings, LocalCloudSyncOptions};
 use nyaterm_store::sync_selection::PreparedSelectedApply;
 use nyaterm_store::{StoreBlockingClient, StoreClientError, StoreDomain};
@@ -207,7 +207,7 @@ impl Preview {
                     .map(|(index, candidate)| {
                         if candidate.value == "deleted" {
                             "∅".into()
-                        } else if SECRET_KINDS.contains(&conflict.field.resource.kind.as_str()) {
+                        } else if is_secret_field(&conflict.field) {
                             format!("•••• ({})", index + 1)
                         } else {
                             replica
