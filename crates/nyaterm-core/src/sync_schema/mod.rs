@@ -446,7 +446,7 @@ fn project_connection(source: &Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .ok_or("Connection type is missing")?;
     let endpoint_fields: &[&str] = match kind {
-        "ssh" | "mosh" | "et" => &["type", "host", "port", "username"],
+        "ssh" | "mosh" | "et" | "sftp" => &["type", "host", "port", "username"],
         "telnet" => &["type", "host", "port", "username"],
         "rdp" => &["type", "host", "port", "username", "domain"],
         "vnc" => &["type", "host", "port", "username"],
@@ -464,6 +464,10 @@ fn project_connection(source: &Value) -> Result<Value, String> {
     }
     if kind == "ftp" {
         result["ftp"] = pick(source, connection_fields("ftp"));
+    }
+    if kind == "sftp" {
+        // The local start folder is a path on this device and stays here.
+        result["ftp"] = pick(source, &["initial_directory"]);
     }
     if kind == "adb" {
         if let Some(device) = source.get("device") {

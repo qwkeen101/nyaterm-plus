@@ -815,3 +815,26 @@ fn post_login_escape_preference_syncs_and_clears_without_losing_local_fields() {
     let cleared = apply_record("connection", &enabled, &legacy).unwrap();
     assert_eq!(cleared["post_login"], original["post_login"]);
 }
+
+#[test]
+fn standalone_sftp_connection_syncs_without_its_local_folder() {
+    let original = json!({
+        "id":"files", "name":"Files", "type":"sftp", "host":"files.example", "port":22,
+        "username":"user", "initial_directory":"/srv", "local_initial_directory":"/home/local"
+    });
+    let projected = project_record("connection", &original).unwrap();
+    assert_eq!(projected["endpoint"]["type"], "sftp");
+    assert_eq!(projected["ftp"]["initial_directory"], "/srv");
+    assert!(!projected.to_string().contains("/home/local"));
+    for name in ["endpoint", "ftp"] {
+        let field = SyncFieldId::new(SyncResourceId::new("connection", "files"), name);
+        assert!(crate::sync_schema::valid_fixed_cloud_sync_value(
+            &field,
+            &projected[name]
+        ));
+    }
+    let applied = apply_record("connection", &original, &projected).unwrap();
+    assert_eq!(applied["local_initial_directory"], "/home/local");
+    let fresh = apply_record("connection", &serde_json::Value::Null, &projected).unwrap();
+    assert_eq!(project_record("connection", &fresh).unwrap(), projected);
+}
