@@ -266,6 +266,15 @@ Both modes sync connections and groups, connection icons, proxies and groups, tu
 
 Passwords, private keys, OTP, AI configuration and keys, trusted hosts, appearance preferences, history, device paths and window state remain local by default. Enable **Keybindings (separate for each platform)** to sync custom and disabled shortcuts between devices on the same platform. Selecting a theme remains local even though custom theme definitions sync. Use a full encrypted `.nya` backup to migrate secrets and application settings.
 
+Two kinds of connection data are part of the basic scope:
+
+- **Standalone SFTP connections**: address, username and remote start folder sync. The local start folder stays on the device.
+- **Proxy nodes and node subscriptions**: the password and transport options of VLESS, Hysteria2 and Trojan nodes, and each subscription's URL, group and auto-update interval. They are unusable without their credentials, so they sync with proxies and groups. Uploads are encrypted with the master password, and each device stores them encrypted with its own vault key. Passwords of ordinary SOCKS and HTTP proxies still stay on the device.
+
+Upgrade every device to a version with node sync. Older versions cannot read a snapshot that contains a standalone SFTP connection, and they leave node options out of their uploads. When a new version receives such a snapshot, it keeps the nodes and subscriptions it already has and uploads them again on the next sync.
+
+The `nyaterm.cloud-sync-backup-<time>.nya` file created before each pull is encrypted with the master password and can be imported in the app.
+
 ## Recommended first-time setup order
 
 If you are enabling this for the first time, this order works well:

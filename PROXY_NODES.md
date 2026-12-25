@@ -62,6 +62,9 @@ NyaTerm Plus 自有功能，上游 nyakang/nyaterm 没有。最初在 `3444ec2dc
 - Reality 公钥 / Short ID、混淆密码、订阅链接在调试输出中显示为 `<redacted>`；订阅拉取出错时只报主机名，不泄露完整链接。
 - 新字段全部可选，旧数据照常读取。订阅保存在设置文档 `settings/doc/proxy-subscriptions`，其中 `auto_update_hours`（自动更新间隔）和 `last_update_error`（上次失败原因）为可选字段。
 
+- **云同步**：节点的密码、传输参数和订阅归属作为一个整体（字段 `node`）随代理同步，订阅的名称、链接、分组和自动更新间隔也会同步；上次更新时间、节点数和失败原因留在本机。上传内容用主密码加密，写入本机数据库前用本机主密钥加密。
+- **`.nya` 备份**：包含节点和订阅。恢复不含订阅的旧备份时，保留本机已有的订阅。
+
 ## 打包
 
 - sing-box 版本固定为 **1.14.6**，元数据在 `scripts/release/singbox-package.json`。
@@ -83,9 +86,11 @@ NyaTerm Plus 自有功能，上游 nyakang/nyaterm 没有。最初在 `3444ec2dc
 | 订阅自动更新排期（进程级） | `crates/nyaterm-desktop/src/app_shell/controller/proxy_subscriptions.rs` |
 | 代理编辑与列表界面 | `crates/nyaterm-desktop/src/features/pages/tunnels/proxy/` |
 | 加密存储 | `crates/nyaterm-store/src/storage/mod.rs`、`portable.rs` |
+| 云同步字段与旧版本兼容 | `crates/nyaterm-core/src/sync_schema/proxy_node.rs` |
+| 云同步的本机加解密 | `crates/nyaterm-store/src/storage/cloud_sync_v4/nodes.rs` |
 | 打包 | `scripts/release/prepare_singbox.py`、`singbox-package.json`、`package_native.py` |
 
 ## 已知限制
 
-- **云同步不带节点参数和订阅**：同步字段表（`crates/nyaterm-core/src/sync_schema/fields.json`）把 `node_options`、`subscription_*` 标为仅本机（`local`），订阅本身也不参与同步。换设备后节点只有地址、端口、密码，需要在新设备上重新导入。
+- **云同步要求所有设备都是支持节点同步的版本**：旧版本会忽略节点参数和订阅；字段合并和分类同步的新数据，旧版本会拒绝读取。
 - **法语、日语、韩语、巴西葡萄牙语界面未翻译**：节点相关的约 50 条文案在这四种语言里仍是英文。
